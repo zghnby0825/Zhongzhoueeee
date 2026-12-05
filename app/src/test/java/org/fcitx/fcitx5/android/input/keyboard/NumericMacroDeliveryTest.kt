@@ -62,6 +62,12 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter
 @Config(sdk = [28], application = FcitxApplication::class,
     shadows = [EditorApplicationShadow::class, NumericMacroConnectionShadow::class, FcitxDaemonTestShadow::class])
 class NumericMacroDeliveryTest {
+    private fun fixture(relative: String): File {
+        val fallback = relative.replaceFirst("src/main/assets", "src/test/resources")
+        return listOf(File(relative), File("app/$relative"), File(fallback), File("app/$fallback"))
+            .first { it.isFile }
+    }
+
     private class TextOnlyConnection : BaseInputConnection(View(RuntimeEnvironment.getApplication()), false) {
         val text = StringBuilder()
         val events = mutableListOf<KeyEvent>()
