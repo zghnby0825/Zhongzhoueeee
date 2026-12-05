@@ -59,14 +59,9 @@ object BundledPresets {
 
     /** Android assets 无法可靠列举中文文件名，直接维护清单最可靠。 */
     private val layoutAssets = listOf(
-        "TextKeyboardLayout.大同-9+18+26keys.json",
-        "TextKeyboardLayout.九键布局.json",
-        "TextKeyboardLayout.行之-26键.json",
-        "TextKeyboardLayout.行之-万象九键v2.json",
-        "TextKeyboardLayout.QM-朝花.json",
-        "TextKeyboardLayout.Sandy-数字行26+万象九键.json",
-        "TextKeyboardLayout.水彩.json",
-        "TextKeyboardLayout.普蓝.json"
+        "TextKeyboardLayout.小鹤双拼.json",
+        "TextKeyboardLayout.小鹤万象Pro.json",
+        "TextKeyboardLayout.小鹤音形.json"
     )
 
     /**
@@ -79,17 +74,23 @@ object BundledPresets {
      * 资源则只在目标文件不存在时才写出。
      */
     private val assetSizes = mapOf(
-        "bundled/keyboard_layouts/TextKeyboardLayout.QM-朝花.json" to setOf(75300),
-        "bundled/keyboard_layouts/TextKeyboardLayout.大同-9+18+26keys.json" to setOf(13777),
-        "bundled/keyboard_layouts/TextKeyboardLayout.Sandy-数字行26+万象九键.json" to setOf(36265),
+        // 上游内置布局（自用版只保留小鹤三套，以下登记仅用于退役清理旧文件）。
+        "bundled/keyboard_layouts/TextKeyboardLayout.QM-朝花.json" to setOf(75300, 75292),
+        "bundled/keyboard_layouts/TextKeyboardLayout.大同-9+18+26keys.json" to setOf(13777, 18824),
+        "bundled/keyboard_layouts/TextKeyboardLayout.九键布局.json" to setOf(15475),
+        "bundled/keyboard_layouts/TextKeyboardLayout.行之-26键.json" to setOf(69493),
+        "bundled/keyboard_layouts/TextKeyboardLayout.行之-万象九键v2.json" to setOf(34878),
+        "bundled/keyboard_layouts/TextKeyboardLayout.Sandy-数字行26+万象九键.json" to setOf(36265, 49718),
+        "bundled/keyboard_layouts/TextKeyboardLayout.水彩.json" to setOf(30782, 29432, 34547, 35444, 35426),
+        "bundled/keyboard_layouts/TextKeyboardLayout.普蓝.json" to setOf(9436, 9902, 13424, 13406),
         "bundled/icon_themes/谷歌.json" to setOf(68073),
         // 成套主题：保留既有登记、HEAD 资源及本轮已安装旧包的字节数。
-        "bundled/icon_themes/水彩.json" to setOf(183743, 188289, 262232, 264678, 269247, 266801),
-        "bundled/keyboard_layouts/TextKeyboardLayout.水彩.json" to setOf(30782, 29432, 34547, 35444),
+        "bundled/icon_themes/水彩.json" to setOf(183743, 188289, 262232, 264678, 269247, 266801, 273016),
         "bundled/themes/水彩.json" to setOf(838),
-        "bundled/icon_themes/普蓝.json" to setOf(62181, 83553, 105328),
-        "bundled/keyboard_layouts/TextKeyboardLayout.普蓝.json" to setOf(9436, 9902, 13424),
+        "bundled/icon_themes/普蓝.json" to setOf(62181, 83553, 105328, 102311),
         "bundled/themes/普蓝.json" to setOf(701),
+        "bundled/icon_themes/无题.json" to setOf(14531),
+        "bundled/icon_themes/长日将烬.json" to setOf(59752),
         "bundled/fonts/字体图标.otf" to setOf(9020)
     )
 
@@ -102,23 +103,72 @@ object BundledPresets {
     // Exact raw Git blob bytes from ancestors of 393f5b593db682091a52101df46dd68b096b0afc.
     // Unproven historical sizes or APK line-ending variants are deliberately preserved.
     private val originalAssetDigests = mapOf(
-        "bundled/keyboard_layouts/TextKeyboardLayout.QM-朝花.json" to setOf("8f2cad4cd902de675a70f972481d7b612cb7bdeeadfc1e1180132ad29ca1f2c8"),
+        "bundled/keyboard_layouts/TextKeyboardLayout.QM-朝花.json" to setOf(
+            "8f2cad4cd902de675a70f972481d7b612cb7bdeeadfc1e1180132ad29ca1f2c8",
+            "f96ba52f485c50d94344256020d47d65acc4986a6ea83d603384707ba4e0f6c8"
+        ),
+        "bundled/keyboard_layouts/TextKeyboardLayout.大同-9+18+26keys.json" to setOf(
+            "af642b985a0acbe54de58af7c5a280c5572a5faaf31422af4bb5e139e54b8c39",
+            "59e60b0d50a3f09e042eeffe72b0fc74cb1ef3944667abf6f5cb77a300b87608"
+        ),
+        "bundled/keyboard_layouts/TextKeyboardLayout.九键布局.json" to setOf(
+            "c2374f2ee2c9c356ec74f7cbf0d29cb77038ee08ccdd26db43ea3cabc2082a04"
+        ),
+        "bundled/keyboard_layouts/TextKeyboardLayout.行之-26键.json" to setOf(
+            "964ef07b9829eefefb4518463e9ef3ec14e2eeef01308fcce16f35b36773e044"
+        ),
+        "bundled/keyboard_layouts/TextKeyboardLayout.行之-万象九键v2.json" to setOf(
+            "ee3fcb2f76da6d110dcbf0d86f18a1a48e8975f16f12b02b62bf9f1f2a871805"
+        ),
         "bundled/themes/普蓝.json" to setOf("cf9d28619794404226afa5e8439cca27b34c7040a62533eb00ab6762bc9a13db"),
         "bundled/fonts/字体图标.otf" to setOf("613c6c34aeb93b6d2ab2ff9f35fec27a6a94d8cca05908de9b253c6eeb99776b"),
-        "bundled/icon_themes/普蓝.json" to setOf("b60f8c2d757abc4c46acff75b69cc35dc962c7d04d6b2556250ed1588e66af8b"),
-        "bundled/icon_themes/水彩.json" to setOf("deb78e0e0df46e6198352d0fa3fbf316e37dbda7d7423d56191d64ab2f121733"),
-        "bundled/keyboard_layouts/TextKeyboardLayout.普蓝.json" to setOf("d0ca164a1f9e797026b0fb11b7bc90c2189be50ccde05d8853373778c6f69a48"),
-        "bundled/keyboard_layouts/TextKeyboardLayout.水彩.json" to setOf("f3133c7393aee97e4febdfee6bb9f9d86734c74b4708e17e320c26f619fdcd97"),
+        "bundled/icon_themes/普蓝.json" to setOf(
+            "b60f8c2d757abc4c46acff75b69cc35dc962c7d04d6b2556250ed1588e66af8b",
+            "6415c4fa8ba382600508b23f34c0a147c411e3f1a9235dab3298487f5c4c3ecf"
+        ),
+        "bundled/icon_themes/水彩.json" to setOf(
+            "deb78e0e0df46e6198352d0fa3fbf316e37dbda7d7423d56191d64ab2f121733",
+            "dfcf4977d931834089aff9c2de2fc6e9704bf1b060cf4cfa482bb4dfb1af6ab9"
+        ),
+        "bundled/icon_themes/无题.json" to setOf(
+            "310b450cb8e40f4172ae9f326103cd5504c6da1fcfde8c23d9ed022fa5fcd896"
+        ),
+        "bundled/icon_themes/长日将烬.json" to setOf(
+            "866d3520939e87c4954d72f4735f55169745b0a456b231853ee4aaeecdfff7d0"
+        ),
+        "bundled/keyboard_layouts/TextKeyboardLayout.普蓝.json" to setOf(
+            "d0ca164a1f9e797026b0fb11b7bc90c2189be50ccde05d8853373778c6f69a48",
+            "fb6ebe556c8c2af1cc4e3dfa89f4d572fe8ccbb2e4e9bd9d7aa2fd815f206865"
+        ),
+        "bundled/keyboard_layouts/TextKeyboardLayout.水彩.json" to setOf(
+            "f3133c7393aee97e4febdfee6bb9f9d86734c74b4708e17e320c26f619fdcd97",
+            "e489a451b6958287270148ed46b094f72c1020fc74f20aaca2f9b7951b1fe330"
+        ),
         "bundled/icon_themes/谷歌.json" to setOf("1428a57ea4d63793f0331ead33ca36a48346333321e1a4dc07616b838e671cb6"),
-        "bundled/keyboard_layouts/TextKeyboardLayout.大同-9+18+26keys.json" to setOf("af642b985a0acbe54de58af7c5a280c5572a5faaf31422af4bb5e139e54b8c39"),
-        "bundled/keyboard_layouts/TextKeyboardLayout.Sandy-数字行26+万象九键.json" to setOf("5dec5c1571763dacf49bb0b5096cde4550ec1efe1c898e2c284da9377f38290b")
+        "bundled/keyboard_layouts/TextKeyboardLayout.Sandy-数字行26+万象九键.json" to setOf(
+            "5dec5c1571763dacf49bb0b5096cde4550ec1efe1c898e2c284da9377f38290b",
+            "b633f927ee08d26e4021506c0f65e8579edbdb2ed0dd788b784ebb955d9fd4d3"
+        )
     )
 
     private val retiredAssets = mapOf(
         "theme/水彩（浅色）.json" to 850L,
         "icon_themes/蓝狐狸.json" to 56240L,
         "config/TextKeyboardLayout.蓝狐狸.json" to 19729L,
-        "theme/蓝狐狸.json" to 709L
+        "theme/蓝狐狸.json" to 709L,
+        // 自用版只内置小鹤三套布局与「谷歌」图标主题，上游其余内置项退役。
+        "config/TextKeyboardLayout.大同-9+18+26keys.json" to 18824L,
+        "config/TextKeyboardLayout.九键布局.json" to 15475L,
+        "config/TextKeyboardLayout.行之-26键.json" to 69493L,
+        "config/TextKeyboardLayout.行之-万象九键v2.json" to 34878L,
+        "config/TextKeyboardLayout.QM-朝花.json" to 75292L,
+        "config/TextKeyboardLayout.Sandy-数字行26+万象九键.json" to 49718L,
+        "config/TextKeyboardLayout.水彩.json" to 35426L,
+        "config/TextKeyboardLayout.普蓝.json" to 13406L,
+        "icon_themes/无题.json" to 14531L,
+        "icon_themes/长日将烬.json" to 59752L,
+        "icon_themes/水彩.json" to 273016L,
+        "icon_themes/普蓝.json" to 102311L
     )
 
     private val themeAssets = listOf(
@@ -138,12 +188,11 @@ object BundledPresets {
         "普蓝.json"
     )
 
+    /**
+     * 图标主题：自用版只保留「谷歌」，其余上游图标主题退役。
+     */
     private val iconThemeAssets = listOf(
-        "谷歌.json",
-        "无题.json",
-        "长日将烬.json",
-        "水彩.json",
-        "普蓝.json"
+        "谷歌.json"
     )
 
     /**

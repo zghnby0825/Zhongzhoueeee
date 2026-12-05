@@ -76,7 +76,7 @@ class NumericMacroDeliveryTest {
     }
 
     private fun withKeyboard(inputType: Int, block: (TextKeyboard, FcitxInputMethodService, TextOnlyConnection, MutableList<FcitxEvent.KeyEvent>) -> Unit) {
-        val sandy = Json.parseToJsonElement(File(
+        val sandy = Json.parseToJsonElement(fixture(
             "src/main/assets/bundled/keyboard_layouts/TextKeyboardLayout.Sandy-数字行26+万象九键.json"
         ).readText()).jsonObject
         val layout = JsonObject(mapOf("default" to sandy.getValue("数字").jsonObject.getValue("default")))

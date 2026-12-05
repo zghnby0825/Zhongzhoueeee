@@ -114,21 +114,19 @@ data class ButtonsLayoutConfig(
          * Default unified button configuration.
          */
         fun default(): ButtonsLayoutConfig = ButtonsLayoutConfig(
+            // 中州鹅·自用版：沿用老板既有的 5+3 菜单栏（来自靓企鹅 config/ButtonsLayout.json）。
             kawaiiBarButtons = listOf(
                 ConfigurableButton("undo"),
                 ConfigurableButton("redo"),
-                ConfigurableButton("cursor_move"),
                 ConfigurableButton("floating_toggle"),
                 ConfigurableButton("clipboard"),
-                ConfigurableButton("theme_toggle")
+                ConfigurableButton("language_switch")
             ),
             // Note: input_method_options is always added automatically at the end of Status Area
             statusAreaButtons = listOf(
                 ConfigurableButton("theme"),
                 ConfigurableButton("icon_theme"),
-                ConfigurableButton("reload_config"),
-                ConfigurableButton("virtual_keyboard"),
-                ConfigurableButton("one_handed_keyboard")
+                ConfigurableButton("reload_config")
             )
         )
     }

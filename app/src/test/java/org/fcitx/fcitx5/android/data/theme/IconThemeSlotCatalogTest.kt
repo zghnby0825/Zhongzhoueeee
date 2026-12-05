@@ -8,6 +8,13 @@ import org.junit.Test
 import java.io.File
 
 class IconThemeSlotCatalogTest {
+    private fun iconThemeDirectory(): File = listOf(
+        "src/main/assets/bundled/icon_themes",
+        "app/src/main/assets/bundled/icon_themes",
+        "src/test/resources/bundled/icon_themes",
+        "app/src/test/resources/bundled/icon_themes"
+    ).map { File(it) }.first { it.isDirectory }
+
     private val iconSlotRegex = Regex("\"iconSlot\"\\s*:\\s*\"([^\"]+)\"")
 
     /**
@@ -88,8 +95,7 @@ class IconThemeSlotCatalogTest {
     }
 
     @Test fun watercolorNavigationSlotsReuseMatchingColoredEditorIcons() {
-        val directory = File("src/main/assets/bundled/icon_themes")
-            .takeIf { it.isDirectory } ?: File("app/src/main/assets/bundled/icon_themes")
+        val directory = iconThemeDirectory()
         val icons = Json.parseToJsonElement(File(directory, "水彩.json").readText()).jsonObject
             .getValue("icons").jsonObject
         val pairs = mapOf(
@@ -103,8 +109,7 @@ class IconThemeSlotCatalogTest {
     }
 
     private fun bundledIconSlots(themeName: String): Set<String> {
-        val directory = File("src/main/assets/bundled/icon_themes")
-            .takeIf { it.isDirectory } ?: File("app/src/main/assets/bundled/icon_themes")
+        val directory = iconThemeDirectory()
         val root = Json.parseToJsonElement(File(directory, "$themeName.json").readText()).jsonObject
         return root.getValue("icons").jsonObject.keys
     }

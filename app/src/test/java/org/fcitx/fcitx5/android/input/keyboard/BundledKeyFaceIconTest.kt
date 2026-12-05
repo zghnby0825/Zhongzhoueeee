@@ -34,7 +34,12 @@ import kotlin.math.roundToInt
     shadows = [EditorApplicationShadow::class])
 class BundledKeyFaceIconTest {
     private val context get() = RuntimeEnvironment.getApplication()
-    private val assets = File("src/main/assets/bundled")
+    private val assets = listOf(
+        "src/main/assets/bundled",
+        "app/src/main/assets/bundled",
+        "src/test/resources/bundled",
+        "app/src/test/resources/bundled"
+    ).map { File(it) }.first { File(it, "icon_themes/水彩.json").isFile }
     private val watercolor by lazy { Json.decodeFromString<IconTheme>(File(assets, "icon_themes/水彩.json").readText()) }
 
     private fun layout(name: String) = Json.parseToJsonElement(

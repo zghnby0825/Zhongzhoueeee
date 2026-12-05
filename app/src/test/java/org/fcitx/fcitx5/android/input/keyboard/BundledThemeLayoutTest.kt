@@ -15,8 +15,13 @@ import org.junit.Test
 class BundledThemeLayoutTest {
     private fun layout(name: String): JsonObject {
         val relative = "src/main/assets/bundled/keyboard_layouts/TextKeyboardLayout.$name.json"
-        val file = File(relative).takeIf { it.isFile } ?: File("app/$relative")
-        return Json.parseToJsonElement(file.readText()).jsonObject
+        return Json.parseToJsonElement(fixture(relative).readText()).jsonObject
+    }
+
+    private fun fixture(relative: String): File {
+        val fallback = relative.replaceFirst("src/main/assets", "src/test/resources")
+        return listOf(File(relative), File("app/$relative"), File(fallback), File("app/$fallback"))
+            .first { it.isFile }
     }
     private fun rows() = layout("水彩")["rime"]!!.jsonObject["default"]!!.jsonArray
     private fun JsonObject.text(key: String) = get(key)?.jsonPrimitive?.content

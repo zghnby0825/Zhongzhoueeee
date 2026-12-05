@@ -21,7 +21,9 @@ import java.io.File
 class IconThemeGrayPaletteTest {
     private fun bundledWatercolor(): Map<String, String> {
         val relative = "src/main/assets/bundled/icon_themes/水彩.json"
-        val file = listOf(File(relative), File("app/$relative")).first { it.isFile }
+        val fallback = relative.replaceFirst("src/main/assets", "src/test/resources")
+        val file = listOf(File(relative), File("app/$relative"), File(fallback), File("app/$fallback"))
+            .first { it.isFile }
         return Json.parseToJsonElement(file.readText()).jsonObject.getValue("icons").jsonObject
             .mapValues { it.value.jsonPrimitive.content }
     }

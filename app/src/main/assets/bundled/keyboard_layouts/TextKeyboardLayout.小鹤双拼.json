@@ -1,0 +1,50 @@
+{
+  "default": {
+    "__meta__": {
+      "keyboard_height_percent": 30,
+      "keyboard_height_percent_landscape": 35
+    },
+    "default": [
+      [
+        {"type":"AlphabetKey","main":"Q","alt":"1"},
+        {"type":"AlphabetKey","main":"W","alt":"2"},
+        {"type":"AlphabetKey","main":"E","alt":"3"},
+        {"type":"AlphabetKey","main":"R","alt":"4"},
+        {"type":"AlphabetKey","main":"T","alt":"5"},
+        {"type":"AlphabetKey","main":"Y","alt":"6"},
+        {"type":"AlphabetKey","main":"U","alt":"7"},
+        {"type":"AlphabetKey","main":"I","alt":"8"},
+        {"type":"AlphabetKey","main":"O","alt":"9"},
+        {"type":"AlphabetKey","main":"P","alt":"0"}
+      ],
+      [
+        {"type":"AlphabetKey","main":"A","alt":"~"},
+        {"type":"AlphabetKey","main":"S","alt":"/"},
+        {"type":"AlphabetKey","main":"D","alt":"："},
+        {"type":"AlphabetKey","main":"F","alt":";"},
+        {"type":"AlphabetKey","main":"G","alt":"（"},
+        {"type":"AlphabetKey","main":"H","alt":"）"},
+        {"type":"AlphabetKey","main":"J","alt":"@"},
+        {"type":"AlphabetKey","main":"K","alt":"“"},
+        {"type":"AlphabetKey","main":"L","alt":"’"}
+      ],
+      [
+        {"type":"CapsKey"},
+        {"type":"AlphabetKey","main":"Z","alt":"-"},
+        {"type":"AlphabetKey","main":"X","alt":"_"},
+        {"type":"AlphabetKey","main":"C","alt":"#"},
+        {"type":"AlphabetKey","main":"V","alt":"?"},
+        {"type":"AlphabetKey","main":"B","alt":"!"},
+        {"type":"AlphabetKey","main":"N","alt":"="},
+        {"type":"AlphabetKey","main":"M","alt":"…"},
+        {"type":"BackspaceKey","swipe":{"macro":[{"type":"tap","keys":[{"fcitx":"Escape"}]}]}}
+      ],
+      [
+        {"type":"LayoutSwitchKey","label":"?123","weight":0.22,"textColorMonet":"theme:keyTextColor","backgroundColorMonet":"theme:accentKeyBackgroundColor"},
+        {"type":"MacroKey","label":",","altLabel":"。","weight":0.10,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"comma"}]}]},"swipe":{"macro":[{"type":"tap","keys":[{"fcitx":"period"}]}]}},
+        {"type":"SpaceKey","weight":0.43},
+        {"type":"ReturnKey","weight":0.25,"swipe":{"macro":[{"type":"app","id":"clipboard"}]}}
+      ]
+    ]
+  }
+}

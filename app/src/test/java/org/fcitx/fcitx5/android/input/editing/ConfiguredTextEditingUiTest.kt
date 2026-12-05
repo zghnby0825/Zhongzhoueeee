@@ -46,8 +46,13 @@ class ConfiguredTextEditingUiTest {
 
     private fun bundledRoot(profile: String) = run {
         // Robolectric AssetManager cannot reliably open Chinese asset filenames.
-        val directory = File("src/main/assets/bundled/keyboard_layouts")
-            .takeIf { it.isDirectory } ?: File("app/src/main/assets/bundled/keyboard_layouts")
+        val directory = listOf(
+            "src/main/assets/bundled/keyboard_layouts",
+            "app/src/main/assets/bundled/keyboard_layouts",
+            "src/test/resources/bundled/keyboard_layouts",
+            "app/src/test/resources/bundled/keyboard_layouts"
+        ).map { File(it) }
+            .first { dir -> dir.isDirectory && File(dir, "TextKeyboardLayout.$profile.json").isFile }
         Json.parseToJsonElement(File(directory, "TextKeyboardLayout.$profile.json").readText()).jsonObject
     }
 

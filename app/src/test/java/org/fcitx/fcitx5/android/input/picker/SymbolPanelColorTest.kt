@@ -116,7 +116,9 @@ class SymbolPanelColorTest {
     @Test fun watercolorPanelColorsMatchMainNumericSwitchAndReturnKeys() {
         fun asset(path: String): String {
             val relative = "src/main/assets/bundled/$path"
-            return (File(relative).takeIf { it.isFile } ?: File("app/$relative")).readText()
+            val fallback = "src/test/resources/bundled/$path"
+            return listOf(File(relative), File("app/$relative"), File(fallback), File("app/$fallback"))
+                .first { it.isFile }.readText()
         }
         val json = Json { ignoreUnknownKeys = true }
         val theme = json.decodeFromString<Theme.Custom>(asset("themes/水彩.json"))

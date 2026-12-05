@@ -40,6 +40,12 @@ class AltLabelLayoutTimingTest {
         ThemeManager.prefs.moveMainTextForAltLabel.setValue(true)
     }
 
+    private fun fixture(relative: String): File {
+        val fallback = relative.replaceFirst("src/main/assets", "src/test/resources")
+        return listOf(File(relative), File("app/$relative"), File(fallback), File("app/$fallback"))
+            .first { it.isFile }
+    }
+
     private fun layout(key: KeyView, heightDp: Int) {
         key.measure(View.MeasureSpec.makeMeasureSpec(dp(60), View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(dp(heightDp), View.MeasureSpec.EXACTLY))
@@ -59,7 +65,7 @@ class AltLabelLayoutTimingTest {
     }
 
     @Test fun sandyShortNumberRowUsesCornersOnItsFirstLayout() {
-        val row = Json.parseToJsonElement(File(
+        val row = Json.parseToJsonElement(fixture(
             "src/main/assets/bundled/keyboard_layouts/TextKeyboardLayout.Sandy-数字行26+万象九键.json"
         ).readText()).jsonObject.getValue("default").jsonArray.first().jsonArray
         for (index in listOf(0, 6, 7, 8, 9)) {
