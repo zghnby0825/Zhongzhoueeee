@@ -8,12 +8,13 @@ import org.junit.Test
 import java.io.File
 
 class IconThemeSlotCatalogTest {
-    private fun iconThemeDirectory(): File = listOf(
-        "src/main/assets/bundled/icon_themes",
-        "app/src/main/assets/bundled/icon_themes",
-        "src/test/resources/bundled/icon_themes",
-        "app/src/test/resources/bundled/icon_themes"
-    ).map { File(it) }.first { it.isDirectory }
+    // 自用版只内置谷歌一套图标主题，水彩/普蓝被移到测试夹具目录，按文件名逐个回退查。
+    private fun iconThemeFile(name: String): File = listOf(
+        "src/main/assets/bundled/icon_themes/$name",
+        "app/src/main/assets/bundled/icon_themes/$name",
+        "src/test/resources/bundled/icon_themes/$name",
+        "app/src/test/resources/bundled/icon_themes/$name"
+    ).map { File(it) }.first { it.isFile }
 
     private val iconSlotRegex = Regex("\"iconSlot\"\\s*:\\s*\"([^\"]+)\"")
 
@@ -95,8 +96,7 @@ class IconThemeSlotCatalogTest {
     }
 
     @Test fun watercolorNavigationSlotsReuseMatchingColoredEditorIcons() {
-        val directory = iconThemeDirectory()
-        val icons = Json.parseToJsonElement(File(directory, "水彩.json").readText()).jsonObject
+        val icons = Json.parseToJsonElement(iconThemeFile("水彩.json").readText()).jsonObject
             .getValue("icons").jsonObject
         val pairs = mapOf(
             "keys.home" to "text_editor.home", "keys.end" to "text_editor.end",
@@ -109,8 +109,7 @@ class IconThemeSlotCatalogTest {
     }
 
     private fun bundledIconSlots(themeName: String): Set<String> {
-        val directory = iconThemeDirectory()
-        val root = Json.parseToJsonElement(File(directory, "$themeName.json").readText()).jsonObject
+        val root = Json.parseToJsonElement(iconThemeFile("$themeName.json").readText()).jsonObject
         return root.getValue("icons").jsonObject.keys
     }
 }

@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.fcitx.fcitx5.android.FcitxApplication
 import org.fcitx.fcitx5.android.input.config.ButtonsLayoutConfig
+import org.fcitx.fcitx5.android.input.config.ConfigurableButton
 import org.fcitx.fcitx5.android.input.config.ConfigProvider
 import org.fcitx.fcitx5.android.input.config.ConfigProviders
 import org.fcitx.fcitx5.android.input.config.displayedKawaiiBarButtons
@@ -70,7 +71,15 @@ class ButtonsCustomizerPersistenceTest {
         val context = RuntimeEnvironment.getApplication()
         val file = File(context.filesDir, "toolbar-test/config/ButtonsLayout.json")
         file.parentFile!!.mkdirs()
-        file.writeText(Json.encodeToString(ButtonsLayoutConfig.default()))
+        // 本仓库的默认工具栏不含日夜切换按钮，这里显式加上，保持「移除后不复原」的契约不依赖默认值。
+        val defaults = ButtonsLayoutConfig.default()
+        file.writeText(
+            Json.encodeToString(
+                defaults.copy(
+                    kawaiiBarButtons = defaults.kawaiiBarButtons + ConfigurableButton("theme_toggle", text = "☀")
+                )
+            )
+        )
         val original = ConfigProviders.provider
         ConfigProviders.provider = object : ConfigProvider {
             override fun textKeyboardLayoutFile(): File? = null
