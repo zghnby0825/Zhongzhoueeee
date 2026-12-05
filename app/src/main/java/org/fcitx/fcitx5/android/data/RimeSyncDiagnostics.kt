@@ -79,8 +79,7 @@ object RimeSyncDiagnostics {
         val mode = st?.st_mode?.let { Integer.toOctalString(it) } ?: "?"
         val uid = st?.st_uid ?: -1
         val free = runCatching {
-            val vfs = android.system.StructStatVfs()
-            Os.statvfs(path.path, vfs)
+            val vfs = Os.statvfs(path.path)
             vfs.f_bavail * vfs.f_frsize
         }.getOrNull()
         return buildString {
