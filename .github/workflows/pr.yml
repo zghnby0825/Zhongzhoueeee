@@ -129,3 +129,5 @@ jobs:
         with:
           name: direct-rime-pr-native-audit
           path: native-link-audit.json
+
+# 自用仓库：文件存在性触发 GitHub 工作流登记
