@@ -52,5 +52,3 @@ tools/sync-upstream.sh
 
 > 应用包名与上游一致（`io.github.sandyyur.zhongzhougoose`），但签名是自用密钥，
 > 若设备上装过上游的签名包，需要先卸载再安装本仓库的包（数据请先导出备份）。
-
-<!-- 触发一次 CI 注册检查 -->
