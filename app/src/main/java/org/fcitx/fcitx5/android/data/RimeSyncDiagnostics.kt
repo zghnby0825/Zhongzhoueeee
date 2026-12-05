@@ -1,0 +1,98 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ * SPDX-FileCopyrightText: Copyright 2026 Fcitx5 for Android Contributors
+ */
+package org.fcitx.fcitx5.android.data
+
+import android.os.Environment
+import android.system.Os
+import android.system.OsConstants
+import android.util.Log
+import java.io.File
+import java.util.Locale
+
+/**
+ * The probe that runs before sync and before a user-data export.
+ *
+ * Both paths call librime's "back up config files" task, which copies every top-level
+ * `.yaml`/`.txt` file of the user directory into `<sync_dir>/<installation_id>/`. When
+ * that copy fails librime logs the destination path only, never the errno, so a failing
+ * device produced nothing actionable. Reproducing the same copy here surfaces the errno
+ * name from the Java exception, and the directory state that decides it.
+ */
+object RimeSyncDiagnostics {
+    private const val TAG = "ZhongzhoueDiag"
+
+    fun log(userDataDir: File, syncDir: File?) {
+        val lines = try {
+            describe(userDataDir, syncDir)
+        } catch (t: Throwable) {
+            listOf("probe crashed: ${t.javaClass.simpleName}: ${t.message}")
+        }
+        lines.forEach { Log.e(TAG, it) }
+    }
+
+    private fun describe(userDataDir: File, syncDir: File?): List<String> = buildList {
+        add("external ${Environment.getExternalStorageState()} userData ${dir(userDataDir)}")
+        if (syncDir == null) {
+            add("syncDir <engine unavailable>")
+            return@buildList
+        }
+        add("syncDir ${dir(syncDir)}")
+        val entries = syncDir.list()
+        add("syncDirEntries ${entries?.size ?: -1} " + (entries?.take(8)?.joinToString { name ->
+            val child = File(syncDir, name)
+            "$name:${if (child.isDirectory) "dir" else if (child.isFile) "file" else "other"}"
+        }.orEmpty()))
+        val sources = userDataDir.listFiles()
+            ?.filter { it.isFile && (it.name.endsWith(".yaml") || it.name.endsWith(".txt")) }
+            .orEmpty()
+        add("sources ${sources.size}")
+        sources.take(3).forEach { src ->
+            val dest = File(syncDir, src.name)
+            add("source ${src.name} size=${src.length()} readable=${src.canRead()} " +
+                    "dest=${if (dest.exists()) (if (dest.isDirectory) "dir" else "file ${dest.length()}") else "absent"}")
+        }
+        val probeDir = File(syncDir, "zzdiag-probe")
+        add("probe mkdir=${probeDir.mkdirs() || probeDir.isDirectory} writable=${probeDir.canWrite()}")
+        try {
+            sources.take(3).forEach { src ->
+                val copy = File(syncDir, src.name)
+                runCatching { src.copyTo(copy, overwrite = true) }
+                    .onFailure { add("copy ${src.name} failed ${it.javaClass.simpleName}: ${it.message}") }
+                    .onSuccess { add("copy ${src.name} ok ${copy.length()}") }
+            }
+            if (sources.isEmpty()) {
+                val scratch = File(syncDir, "zzdiag-scratch.txt")
+                runCatching { scratch.writeText("probe") }
+                    .onFailure { add("write scratch failed ${it.javaClass.simpleName}: ${it.message}") }
+                    .onSuccess { add("write scratch ok ${scratch.length()}") }
+                scratch.delete()
+            }
+        } finally {
+            probeDir.deleteRecursively()
+        }
+    }
+
+    private fun dir(path: File): String {
+        val st = runCatching { Os.stat(path.path) }.getOrNull()
+        val mode = st?.st_mode?.let { Integer.toOctalString(it) } ?: "?"
+        val uid = st?.st_uid ?: -1
+        val free = runCatching {
+            val vfs = android.system.StructStatVfs()
+            Os.statvfs(path.path, vfs)
+            vfs.f_bavail * vfs.f_frsize
+        }.getOrNull()
+        return buildString {
+            append(path.path)
+            append(" exists=").append(path.exists())
+            append(" isDir=").append(path.isDirectory)
+            append(" r=").append(path.canRead()).append(" w=").append(path.canWrite())
+            append(" mode=").append(mode).append(" uid=").append(uid)
+            append(" freeMB=").append(free?.let { String.format(Locale.US, "%.1f", it / 1048576.0) } ?: "?")
+            if (st != null) {
+                append(" type=").append(Integer.toOctalString(st.st_mode and OsConstants.S_IFMT))
+            }
+        }
+    }
+}

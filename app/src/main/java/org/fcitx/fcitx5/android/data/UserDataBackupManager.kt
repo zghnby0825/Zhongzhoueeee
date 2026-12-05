@@ -4,6 +4,7 @@
  */
 package org.fcitx.fcitx5.android.data
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -13,6 +14,8 @@ import java.io.File
 import java.util.UUID
 
 object UserDataBackupManager {
+    private const val TAG = "UserDataBackup"
+
     /** Stop native writers while copying; cancellation must still resume the engine. */
     suspend fun prepare(timestamp: Long = System.currentTimeMillis()): File = withContext(NonCancellable) {
         val name = "UserDataBackup-${UUID.randomUUID()}"
@@ -20,9 +23,19 @@ object UserDataBackupManager {
         var archive: File? = null
         try {
             val state = connection.runOnReady {
-                save()
-                RimeDataDirectoryState.fromConfig(getAddonSubConfig("rime", "profile-manager"),
+                val state = RimeDataDirectoryState.fromConfig(getAddonSubConfig("rime", "profile-manager"),
                     appContext.getExternalFilesDir(null)!!.resolve("data"))
+                state.paths[state.current]?.let { userDir ->
+                    val syncDir = runCatching { userDataSyncDirectory() }.getOrNull()
+                    RimeSyncDiagnostics.log(File(userDir), syncDir?.let(::File))
+                }
+                // A failed engine maintenance must not block exporting user files: the archive
+                // is assembled with the engine stopped immediately afterwards, and the failure
+                // (librime's config-file backup) only affects the engine's own sync directory.
+                runCatching { save() }.onFailure {
+                    Log.w(TAG, "prepare: engine sync failed, exporting user files anyway", it)
+                }
+                state
             }
             val ready = withContext(Dispatchers.IO) {
                 UserDataBackupArchive.prepare(appContext.cacheDir,
