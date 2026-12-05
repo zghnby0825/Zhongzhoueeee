@@ -19,6 +19,7 @@ import org.fcitx.fcitx5.android.core.engine.RimeEngineSelection
 import org.fcitx.fcitx5.android.data.WanxiangAdvancedFiles
 import org.fcitx.fcitx5.android.data.RimeProfileImportTransaction
 import org.fcitx.fcitx5.android.data.RimeProfileUpdateInstaller
+import org.fcitx.fcitx5.android.data.RimeSyncDiagnostics
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.utils.LogTag
 import org.fcitx.fcitx5.android.utils.Logx
@@ -789,7 +790,21 @@ class DirectRimeBackend(context: Context) : InputEngine {
         if (started) check(Native.deploy()) { "部署失败，请检查方案文件后重新部署" }
         else restartNative()
     }
-    private suspend fun synchronize() = maintain { check(Native.sync()) { "用户词典同步失败" } }
+    private suspend fun synchronize() = maintain {
+        check(syncWithConfigBackupFallback()) { "用户词典同步失败" }
+    }
+
+    /**
+     * librime's sync also copies the top-level config files into the sync directory. A device
+     * whose filesystem rejects `sendfile(2)` fails that copy and reports the whole sync as
+     * failed although user dictionaries were written, so retry once with the copy disabled.
+     */
+    private fun syncWithConfigBackupFallback(): Boolean {
+        if (Native.sync()) return true
+        val syncDirectory = Native.syncDir()?.let(::File)
+        if (!RimeSyncDiagnostics.repairConfigBackup(syncDirectory)) return false
+        return Native.sync()
+    }
 
     /**
      * Apply the selection already committed by [RimeEngineRepository] without restarting Android.
@@ -828,7 +843,7 @@ class DirectRimeBackend(context: Context) : InputEngine {
         var syncDirectory: String? = null
         maintain {
             check(started && !directBootMode) { "Rime engine is unavailable" }
-            check(Native.sync()) { "用户词典同步失败" }
+            check(syncWithConfigBackupFallback()) { "用户词典同步失败" }
             syncDirectory = Native.syncDir()
         }
         return checkNotNull(syncDirectory)

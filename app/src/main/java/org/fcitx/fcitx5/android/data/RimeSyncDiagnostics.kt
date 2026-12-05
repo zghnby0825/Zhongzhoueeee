@@ -22,6 +22,12 @@ import java.util.Locale
  */
 object RimeSyncDiagnostics {
     private const val TAG = "ZhongzhoueDiag"
+    private const val INSTALLATION_INFO = "installation.yaml"
+    private val SYNCED_CONFIG_SUFFIXES = listOf(".yaml", ".txt")
+    private val BACKUP_CONFIG_FILES_ENABLED =
+        Regex("""(?m)^([ \t]*backup_config_files:[ \t]*)true[ \t]*$""")
+    private val INSTALLATION_ID =
+        Regex("""(?m)^[ \t]*installation_id:[ \t]*["']?([0-9a-fA-F-]{8,})["']?[ \t]*$""")
 
     fun log(userDataDir: File, syncDir: File?) {
         val lines = try {
@@ -72,6 +78,48 @@ object RimeSyncDiagnostics {
         } finally {
             probeDir.deleteRecursively()
         }
+    }
+
+    /**
+     * Turns off librime's config-file copy when this device cannot copy into the sync directory.
+     *
+     * Some Android 12+ FUSE mounts reject `sendfile(2)` with EINVAL. libc++'s `copy_file` uses
+     * that call unconditionally, so librime fails to back up every top-level `.yaml`/`.txt`
+     * file, leaves a zero-length copy behind, and reports the whole sync as failed even though
+     * user dictionaries were written. [installation.yaml] carries the documented
+     * `backup_config_files` switch; disabling it keeps user dictionaries syncing.
+     *
+     * Returns true only when the switch was changed, so callers can retry once.
+     */
+    fun repairConfigBackup(syncDir: File?): Boolean {
+        val userDataDir = syncDir?.parentFile ?: return false
+        val info = File(userDataDir, INSTALLATION_INFO)
+        val text = runCatching { info.readText() }.getOrNull() ?: return false
+        if (!BACKUP_CONFIG_FILES_ENABLED.containsMatchIn(text)) return false
+        val installationId = INSTALLATION_ID.find(text)?.groupValues?.get(1) ?: return false
+        val backupDir = File(syncDir, installationId)
+        val brokenCopies = userDataDir.listFiles()
+            ?.filter { it.isFile && it.length() > 0 && SYNCED_CONFIG_SUFFIXES.any { suffix -> it.name.endsWith(suffix, ignoreCase = true) } }
+            ?.map { File(backupDir, it.name) }
+            ?.filter { it.isFile && it.length() == 0L }
+            .orEmpty()
+        if (brokenCopies.isEmpty()) return false
+        val updated = text.replace(BACKUP_CONFIG_FILES_ENABLED) { match ->
+            match.groupValues[1] + "false"
+        }
+        val temporary = File(info.parentFile, "${info.name}.tmp")
+        if (!runCatching { temporary.writeText(updated) }.isSuccess) return false
+        if (!temporary.renameTo(info)) {
+            temporary.delete()
+            return false
+        }
+        val removed = brokenCopies.count { it.delete() }
+        Log.i(
+            TAG,
+            "disabled config-file backup after ${brokenCopies.size} empty copies " +
+                    "(removed $removed) in ${backupDir.path}"
+        )
+        return true
     }
 
     private fun dir(path: File): String {
