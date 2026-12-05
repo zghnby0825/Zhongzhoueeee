@@ -25,8 +25,8 @@
         {"type":"AlphabetKey","main":"G","alt":"（"},
         {"type":"AlphabetKey","main":"H","alt":"）"},
         {"type":"AlphabetKey","main":"J","alt":"@"},
-        {"type":"AlphabetKey","main":"K","alt":"“"},
-        {"type":"AlphabetKey","main":"L","alt":"’"}
+        {"type":"AlphabetKey","main":"K","alt":"\""},
+        {"type":"AlphabetKey","main":"L","alt":"'"}
       ],
       [
         {"type":"CapsKey"},
@@ -37,14 +37,14 @@
         {"type":"AlphabetKey","main":"B","alt":"!"},
         {"type":"AlphabetKey","main":"N","alt":"="},
         {"type":"AlphabetKey","main":"M","alt":"…"},
-        {"type":"BackspaceKey","swipe":{"macro":[{"type":"tap","keys":[{"fcitx":"Escape"}]}]}}
+        {"type":"BackspaceKey","swipeUp":{"macro":[{"type":"tap","keys":[{"fcitx":"Escape"}]}]}}
       ],
       [
-        {"type":"LayoutSwitchKey","label":"?123","weight":0.2,"composeOverride":{"displayText":"反查","tap":{"macro":[{"type":"tap","keys":[{"fcitx":"grave"}]}]},"label":"反查","type":"MacroKey","independentColor":false},"textColorMonet":"theme:keyTextColor","backgroundColorMonet":"theme:accentKeyBackgroundColor"},
-        {"type":"MacroKey","label":",","altLabel":"。","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"comma"}]}]},"swipe":{"macro":[{"type":"tap","keys":[{"fcitx":"period"}]}]}},
+        {"type":"LayoutSwitchKey","label":"?123","subLabel":"Number","weight":0.2,"composeOverride":{"displayText":"反查","tap":{"macro":[{"type":"tap","keys":[{"fcitx":"grave"}]}]},"label":"反查","type":"MacroKey","independentColor":false},"textColorMonet":"theme:keyTextColor","backgroundColorMonet":"theme:accentKeyBackgroundColor"},
+        {"type":"MacroKey","label":",","swipeUpLabel":"。","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"comma"}]}]},"swipeUp":{"macro":[{"type":"tap","keys":[{"fcitx":"period"}]}]}},
         {"type":"SpaceKey"},
-        {"type":"MacroKey","label":";","altLabel":"Tab","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"semicolon"}]}]},"swipe":{"macro":[{"type":"tap","keys":[{"fcitx":"Tab"}]}]}},
-        {"type":"ReturnKey","weight":0.2,"swipe":{"macro":[{"type":"app","id":"clipboard"}]}}
+        {"type":"MacroKey","label":";","swipeUpLabel":"Tab","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"semicolon"}]}]},"swipeUp":{"macro":[{"type":"tap","keys":[{"fcitx":"Tab"}]}]}},
+        {"type":"ReturnKey","weight":0.2,"swipeUp":{"macro":[{"type":"app","id":"clipboard"}]}}
       ]
     ]
   }

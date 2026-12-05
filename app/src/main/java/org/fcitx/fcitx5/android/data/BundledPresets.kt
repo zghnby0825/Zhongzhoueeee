@@ -59,9 +59,10 @@ object BundledPresets {
 
     /** Android assets 无法可靠列举中文文件名，直接维护清单最可靠。 */
     private val layoutAssets = listOf(
+        // 首项即新装设备默认布局：小鹤音形。
+        "TextKeyboardLayout.小鹤音形.json",
         "TextKeyboardLayout.小鹤双拼.json",
-        "TextKeyboardLayout.小鹤万象Pro.json",
-        "TextKeyboardLayout.小鹤音形.json"
+        "TextKeyboardLayout.小鹤万象Pro.json"
     )
 
     /**
@@ -74,6 +75,10 @@ object BundledPresets {
      * 资源则只在目标文件不存在时才写出。
      */
     private val assetSizes = mapOf(
+        // 小鹤三套：登记上一版（自用版首发）字节数，用于把旧内容平滑换成新内容。
+        "bundled/keyboard_layouts/TextKeyboardLayout.小鹤双拼.json" to setOf(2224),
+        "bundled/keyboard_layouts/TextKeyboardLayout.小鹤万象Pro.json" to setOf(2561),
+        "bundled/keyboard_layouts/TextKeyboardLayout.小鹤音形.json" to setOf(2565),
         // 上游内置布局（自用版只保留小鹤三套，以下登记仅用于退役清理旧文件）。
         "bundled/keyboard_layouts/TextKeyboardLayout.QM-朝花.json" to setOf(75300, 75292),
         "bundled/keyboard_layouts/TextKeyboardLayout.大同-9+18+26keys.json" to setOf(13777, 18824),
@@ -103,6 +108,16 @@ object BundledPresets {
     // Exact raw Git blob bytes from ancestors of 393f5b593db682091a52101df46dd68b096b0afc.
     // Unproven historical sizes or APK line-ending variants are deliberately preserved.
     private val originalAssetDigests = mapOf(
+        // 小鹤三套：自用版首发那一版的摘要，匹配才说明用户没改过、可以换成新内容。
+        "bundled/keyboard_layouts/TextKeyboardLayout.小鹤双拼.json" to setOf(
+            "1c08a41ca1fc2666f5a548ac4613b7be1d593b2f3735deea971463484a31a996"
+        ),
+        "bundled/keyboard_layouts/TextKeyboardLayout.小鹤万象Pro.json" to setOf(
+            "d4f1f62a4f1f0ef55883efad414598f5e6d1956a264377e68afc0e9270e181f2"
+        ),
+        "bundled/keyboard_layouts/TextKeyboardLayout.小鹤音形.json" to setOf(
+            "e4918855f826e8e8f1bf4f1a506afbffa1b1d523ac898dc68238b9a3042692e3"
+        ),
         "bundled/keyboard_layouts/TextKeyboardLayout.QM-朝花.json" to setOf(
             "8f2cad4cd902de675a70f972481d7b612cb7bdeeadfc1e1180132ad29ca1f2c8",
             "f96ba52f485c50d94344256020d47d65acc4986a6ea83d603384707ba4e0f6c8"
