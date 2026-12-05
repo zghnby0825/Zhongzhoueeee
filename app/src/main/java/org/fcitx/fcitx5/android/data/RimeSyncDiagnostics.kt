@@ -92,12 +92,13 @@ object RimeSyncDiagnostics {
      * Returns true only when the switch was changed, so callers can retry once.
      */
     fun repairConfigBackup(syncDir: File?): Boolean {
-        val userDataDir = syncDir?.parentFile ?: return false
+        val directory = syncDir ?: return false
+        val userDataDir = directory.parentFile ?: return false
         val info = File(userDataDir, INSTALLATION_INFO)
         val text = runCatching { info.readText() }.getOrNull() ?: return false
         if (!BACKUP_CONFIG_FILES_ENABLED.containsMatchIn(text)) return false
         val installationId = INSTALLATION_ID.find(text)?.groupValues?.get(1) ?: return false
-        val backupDir = File(syncDir, installationId)
+        val backupDir = File(directory, installationId)
         val brokenCopies = userDataDir.listFiles()
             ?.filter { it.isFile && it.length() > 0 && SYNCED_CONFIG_SUFFIXES.any { suffix -> it.name.endsWith(suffix, ignoreCase = true) } }
             ?.map { File(backupDir, it.name) }
