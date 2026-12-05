@@ -726,23 +726,64 @@ class NumPadKey(
     backgroundColor: Int? = null,
     backgroundColorMonet: String? = null,
     shadowColor: Int? = null,
-    shadowColorMonet: String? = null
+    shadowColorMonet: String? = null,
+    val swipeUpLabel: String? = null,
+    val swipeDownLabel: String? = null,
+    val swipeUp: MacroAction? = null,
+    val swipeDown: MacroAction? = null,
+    val swipe: MacroAction? = null,
+    val longPress: MacroAction? = null
 ) : KeyDef(
-    Appearance.Text(
-        displayText,
-        textSize = textSize,
-        percentWidth = percentWidth,
-        variant = variant,
-        textColor = textColor,
-        textColorMonet = textColorMonet,
-        backgroundColor = backgroundColor,
-        backgroundColorMonet = backgroundColorMonet,
-        shadowColor = shadowColor,
-        shadowColorMonet = shadowColorMonet
-    ),
-    setOf(
-        Behavior.Press(KeyAction.SymAction(KeySym(sym), NumLockState))
-    ),
+    // 只有配置了方向标签才换成 AltText：没有副文字时保持原来的纯文本键面，
+    // 避免仅因为多了一段可选能力就改变现有数字键盘的外观。
+    if (swipeUpLabel.isNullOrEmpty() && swipeDownLabel.isNullOrEmpty()) {
+        Appearance.Text(
+            displayText,
+            textSize = textSize,
+            percentWidth = percentWidth,
+            variant = variant,
+            textColor = textColor,
+            textColorMonet = textColorMonet,
+            backgroundColor = backgroundColor,
+            backgroundColorMonet = backgroundColorMonet,
+            shadowColor = shadowColor,
+            shadowColorMonet = shadowColorMonet
+        )
+    } else {
+        Appearance.AltText(
+            displayText = displayText,
+            altText = swipeUpLabel.orEmpty(),
+            altText1 = swipeDownLabel,
+            character = displayText,
+            textSize = textSize,
+            percentWidth = percentWidth,
+            variant = variant,
+            textColor = textColor,
+            textColorMonet = textColorMonet,
+            backgroundColor = backgroundColor,
+            backgroundColorMonet = backgroundColorMonet,
+            shadowColor = shadowColor,
+            shadowColorMonet = shadowColorMonet
+        ).apply {
+            directionalSwipeLabels = !swipeUpLabel.isNullOrEmpty() || !swipeDownLabel.isNullOrEmpty()
+        }
+    },
+    buildSet {
+        add(Behavior.Press(KeyAction.SymAction(KeySym(sym), NumLockState)))
+        longPress?.let { add(Behavior.LongPress(it)) }
+        if (swipeUp != null || swipeDown != null) {
+            add(
+                Behavior.Swipe(
+                    upMacro = swipeUp,
+                    downMacro = swipeDown,
+                    legacyMacro = swipe,
+                    overrideDefaults = true
+                )
+            )
+        } else {
+            swipe?.let { add(Behavior.Swipe(it)) }
+        }
+    },
     iconSlot = NumericKeyIconSlots.forSym(displayText, sym)
 )
 

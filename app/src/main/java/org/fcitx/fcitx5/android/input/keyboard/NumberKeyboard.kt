@@ -24,42 +24,65 @@ class NumberKeyboard(
     companion object {
         const val Name = "Number"
 
+        /**
+         * 数字键盘布局：4 行 × 5 键，与自用 fcitx5-android 定制版（vgh）保持一致。
+         *
+         * 与后者的唯一差别：`+` `-` `*` 沿用 [NumPadKey]（发出对应 keysym），
+         * 上滑符号（= / %）通过 [NumPadKey] 新增的 swipe 参数实现；
+         * `@` 用 [MacroKey] 直接上屏，因为本仓库的 [SymbolKey] 点按恒发「.」，
+         * 只把 symbol 当键帽文字用。
+         */
         val Layout: List<List<KeyDef>> = listOf(
             listOf(
-                NumPadKey("+", 0xffab, 23f, 0.15f, KeyDef.Appearance.Variant.Alternative),
+                NumPadKey(
+                    "+", 0xffab, 23f, 0.15f, KeyDef.Appearance.Variant.Alternative,
+                    swipeUpLabel = "=",
+                    swipeUp = MacroAction(listOf(MacroStep.Text("=")))
+                ),
                 NumPadKey("1", 0xffb1, 30f, 0f),
                 NumPadKey("2", 0xffb2, 30f, 0f),
                 NumPadKey("3", 0xffb3, 30f, 0f),
-                NumPadKey("/", 0xffaf, 23f, 0.15f, KeyDef.Appearance.Variant.Alternative),
+                BackspaceKey()
             ),
             listOf(
-                NumPadKey("-", 0xffad, 23f, 0.15f, KeyDef.Appearance.Variant.Alternative),
+                NumPadKey(
+                    "-", 0xffad, 23f, 0.15f, KeyDef.Appearance.Variant.Alternative,
+                    swipeUpLabel = "/",
+                    swipeUp = MacroAction(listOf(MacroStep.Text("/")))
+                ),
                 NumPadKey("4", 0xffb4, 30f, 0f),
                 NumPadKey("5", 0xffb5, 30f, 0f),
                 NumPadKey("6", 0xffb6, 30f, 0f),
                 MiniSpaceKey()
             ),
             listOf(
-                NumPadKey("*", 0xffaa, 23f, 0.15f, KeyDef.Appearance.Variant.Alternative),
+                NumPadKey(
+                    "*", 0xffaa, 23f, 0.15f, KeyDef.Appearance.Variant.Alternative,
+                    swipeUpLabel = "%",
+                    swipeUp = MacroAction(listOf(MacroStep.Text("%")))
+                ),
                 NumPadKey("7", 0xffb7, 30f, 0f),
                 NumPadKey("8", 0xffb8, 30f, 0f),
                 NumPadKey("9", 0xffb9, 30f, 0f),
-                BackspaceKey()
+                MacroKey(
+                    "@",
+                    tap = MacroAction(listOf(MacroStep.Text("@"))),
+                    percentWidth = 0.15f,
+                    variant = KeyDef.Appearance.Variant.Alternative
+                )
             ),
             listOf(
-                LayoutSwitchKey("ABC", TextKeyboard.Name),
-                NumPadKey(",", 0xffac, 23f, 0.1f, KeyDef.Appearance.Variant.Alternative),
-                LayoutSwitchKey("!?#", PickerWindow.Key.Symbol.name, 0.13333f, KeyDef.Appearance.Variant.AltForeground),
-                NumPadKey("0", 0xffb0, 30f, 0.23334f),
-                NumPadKey("=", 0xffbd, 23f, 0.13333f, KeyDef.Appearance.Variant.AltForeground),
-                NumPadKey(".", 0xffae, 23f, 0.1f, KeyDef.Appearance.Variant.Alternative),
+                LayoutSwitchKey("!?#", PickerWindow.Key.Symbol.name, 0.15f, KeyDef.Appearance.Variant.AltForeground),
+                LayoutSwitchKey("ABC", TextKeyboard.Name, 0f),
+                NumPadKey("0", 0xffb0, 30f, 0f),
+                NumPadKey(".", 0xffae, 23f, 0f, KeyDef.Appearance.Variant.Alternative),
                 ReturnKey()
             )
         )
     }
 
     val backspace: ImageKeyView? by lazy { findKeyViewById<ImageKeyView>(R.id.button_backspace) }
-    val space: TextKeyView? by lazy { findKeyViewById<TextKeyView>(R.id.button_mini_space) }
+    val space: ImageKeyView? by lazy { findKeyViewById<ImageKeyView>(R.id.button_mini_space) }
     val `return`: ImageKeyView? by lazy { findKeyViewById<ImageKeyView>(R.id.button_return) }
 
     override fun onReturnDrawableUpdate(returnDrawable: Int) {
