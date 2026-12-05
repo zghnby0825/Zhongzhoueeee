@@ -24,7 +24,9 @@ android {
     namespace = packageBase
 
     defaultConfig {
-        applicationId = "io.github.sandyyur.zhongzhougoose"
+        // 自用版包名：与上游区分（可与官方中州鹅并存安装）。
+        // 注意 Android 要求每段包名以字母开头，故 `.647Uni` 写成 `.x647Uni`。
+        applicationId = "io.github.sandyyur.zhongzhougoose.x647Uni"
         buildConfigField("boolean", "INPUT_DIAGNOSTICS", inputDiagnostics.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appLabel"] = "@string/direct_rime_app_name"
