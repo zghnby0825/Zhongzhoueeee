@@ -97,3 +97,5 @@ jobs:
         with:
           name: direct-rime-cold-probe-results
           path: app/build/reports/androidTests/
+
+# 自用仓库：与上游同步保留，首次推送后由 GitHub 登记

@@ -95,3 +95,5 @@ jobs:
           name: codespaces-arm64-debug
           path: app/build/outputs/apk/fx/debug/*.apk
           if-no-files-found: error
+
+# 自用仓库：与上游同步保留，首次推送后由 GitHub 登记

@@ -61,3 +61,5 @@ jobs:
         with:
           name: wanxiang-native-profile
           path: build/wanxiang-native-profile/
+
+# 自用仓库：与上游同步保留，首次推送后由 GitHub 登记

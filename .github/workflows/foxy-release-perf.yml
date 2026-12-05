@@ -71,3 +71,5 @@ jobs:
         with:
           name: foxy-release-comparison-results
           path: build/foxy-comparison/
+
+# 自用仓库：与上游同步保留，首次推送后由 GitHub 登记

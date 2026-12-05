@@ -89,3 +89,5 @@ jobs:
           name: screen-comparison-apks
           path: ${{ runner.temp }}/screen-apks/
           retention-days: 3
+
+# 自用仓库：与上游同步保留，首次推送后由 GitHub 登记

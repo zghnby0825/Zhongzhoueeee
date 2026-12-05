@@ -92,3 +92,5 @@ jobs:
         with:
           name: wanxiang-fcitx-versus-direct
           path: build/engine-comparison/
+
+# 自用仓库：与上游同步保留，首次推送后由 GitHub 登记
