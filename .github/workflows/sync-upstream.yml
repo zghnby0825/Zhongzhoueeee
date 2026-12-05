@@ -1,0 +1,34 @@
+name: 同步上游
+
+# 手动把 SandyYuR/Zhongzhou-Goose 的更新合并进本仓库（中州鹅·自用版）。
+# 与 tools/sync-upstream.sh 等效；有冲突时此工作流会失败，按提示本地解决后再推。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: 合并上游
+        run: |
+          set -euo pipefail
+          git config user.name "zghnby0825"
+          git config user.email "zghnby0825@163.com"
+          git remote add upstream https://github.com/SandyYuR/Zhongzhou-Goose.git
+          git fetch --no-recurse-submodules --prune upstream
+          tools/sync-upstream.sh --yes
+
+      - name: 推送
+        run: git push origin "HEAD:${{ github.ref_name }}"

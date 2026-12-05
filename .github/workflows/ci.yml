@@ -240,7 +240,9 @@ jobs:
         run: |
           last_tag="${{ steps.prev_tag.outputs.value }}"
           {
-            echo "[文档站](https://sandyyur.github.io/Zhongzhou-Goose/) · [用户手册](https://sandyyur.github.io/Zhongzhou-Goose/manual/DIRECT_RIME_USER_GUIDE_zh-CN) · [键盘布局编辑器](https://sandyyur.github.io/ZzG-see-me/)"
+            echo "[本仓库](https://github.com/zghnby0825/Zhongzhoueeee) · [上游项目](https://github.com/SandyYuR/Zhongzhou-Goose) · [上游用户手册](https://sandyyur.github.io/Zhongzhou-Goose/manual/DIRECT_RIME_USER_GUIDE_zh-CN)"
+            echo ""
+            echo "自用版改动见仓库 [README](https://github.com/zghnby0825/Zhongzhoueeee#readme)。"
             echo ""
             echo "## 更新记录"
             echo ""
