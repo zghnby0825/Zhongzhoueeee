@@ -40,10 +40,10 @@
         {"type":"BackspaceKey","swipeUp":{"macro":[{"type":"tap","keys":[{"fcitx":"Escape"}]}]}}
       ],
       [
-        {"type":"LayoutSwitchKey","label":"?123","subLabel":"Number","weight":0.2,"composeOverride":{"displayText":"反查","tap":{"macro":[{"type":"tap","keys":[{"fcitx":"grave"}]}]},"label":"反查","type":"MacroKey","independentColor":false},"textColorMonet":"theme:keyTextColor","backgroundColorMonet":"theme:accentKeyBackgroundColor"},
+        {"type":"LayoutSwitchKey","label":"?123","subLabel":"Number","weight":0.2,"composeOverride":{"displayText":"反查","tap":{"macro":[{"type":"tap","keys":[{"fcitx":"grave"}]}]},"label":"反查","type":"MacroKey","independentColor":false},"textColorMonet":"theme:accentKeyTextColor","backgroundColorMonet":"theme:accentKeyBackgroundColor"},
         {"type":"MacroKey","label":",","swipeUpLabel":"。","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"comma"}]}]},"swipeUp":{"macro":[{"type":"tap","keys":[{"fcitx":"period"}]}]}},
         {"type":"SpaceKey"},
-        {"type":"MacroKey","label":";","swipeUpLabel":"Tab","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"semicolon"}]}]},"swipeUp":{"macro":[{"type":"tap","keys":[{"fcitx":"Tab"}]}]}},
+        {"type":"MacroKey","label":";","swipeUpLabel":"\\","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"semicolon"}]}]},"swipeUp":{"macro":[{"type":"tap","keys":[{"fcitx":"backslash"}]}]}},
         {"type":"ReturnKey","weight":0.2,"swipeUp":{"macro":[{"type":"app","id":"clipboard"}]}}
       ]
     ]

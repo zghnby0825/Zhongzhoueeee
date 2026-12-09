@@ -76,9 +76,9 @@ object BundledPresets {
      */
     private val assetSizes = mapOf(
         // 小鹤三套：登记上一版（自用版首发）字节数，用于把旧内容平滑换成新内容。
-        "bundled/keyboard_layouts/TextKeyboardLayout.小鹤双拼.json" to setOf(2224),
-        "bundled/keyboard_layouts/TextKeyboardLayout.小鹤万象Pro.json" to setOf(2561),
-        "bundled/keyboard_layouts/TextKeyboardLayout.小鹤音形.json" to setOf(2565),
+        "bundled/keyboard_layouts/TextKeyboardLayout.小鹤双拼.json" to setOf(2224, 2250),
+        "bundled/keyboard_layouts/TextKeyboardLayout.小鹤万象Pro.json" to setOf(2561, 2594),
+        "bundled/keyboard_layouts/TextKeyboardLayout.小鹤音形.json" to setOf(2565, 2598),
         // 上游内置布局（自用版只保留小鹤三套，以下登记仅用于退役清理旧文件）。
         "bundled/keyboard_layouts/TextKeyboardLayout.QM-朝花.json" to setOf(75300, 75292),
         "bundled/keyboard_layouts/TextKeyboardLayout.大同-9+18+26keys.json" to setOf(13777, 18824),
@@ -110,13 +110,16 @@ object BundledPresets {
     private val originalAssetDigests = mapOf(
         // 小鹤三套：自用版首发那一版的摘要，匹配才说明用户没改过、可以换成新内容。
         "bundled/keyboard_layouts/TextKeyboardLayout.小鹤双拼.json" to setOf(
-            "1c08a41ca1fc2666f5a548ac4613b7be1d593b2f3735deea971463484a31a996"
+            "1c08a41ca1fc2666f5a548ac4613b7be1d593b2f3735deea971463484a31a996",
+            "a8e0e27bfebb0ea31ce7c431a2bffded4b8907f5661ed17a0de84e24734237e3"
         ),
         "bundled/keyboard_layouts/TextKeyboardLayout.小鹤万象Pro.json" to setOf(
-            "d4f1f62a4f1f0ef55883efad414598f5e6d1956a264377e68afc0e9270e181f2"
+            "d4f1f62a4f1f0ef55883efad414598f5e6d1956a264377e68afc0e9270e181f2",
+            "f52a8eaee67e7c8791e24f790f6a817ff32faff8353116276ac136d5070678d3"
         ),
         "bundled/keyboard_layouts/TextKeyboardLayout.小鹤音形.json" to setOf(
-            "e4918855f826e8e8f1bf4f1a506afbffa1b1d523ac898dc68238b9a3042692e3"
+            "e4918855f826e8e8f1bf4f1a506afbffa1b1d523ac898dc68238b9a3042692e3",
+            "c2027721f7e36bfe6a28d6d4c33122957d48f52c4a0cdac73929ffe94e737cb5"
         ),
         "bundled/keyboard_layouts/TextKeyboardLayout.QM-朝花.json" to setOf(
             "8f2cad4cd902de675a70f972481d7b612cb7bdeeadfc1e1180132ad29ca1f2c8",

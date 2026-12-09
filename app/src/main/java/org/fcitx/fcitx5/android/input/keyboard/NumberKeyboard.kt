@@ -72,7 +72,8 @@ class NumberKeyboard(
                 )
             ),
             listOf(
-                LayoutSwitchKey("!?#", PickerWindow.Key.Symbol.name, 0.15f, KeyDef.Appearance.Variant.AltForeground),
+                // 与右侧的 ABC 用同一种外观，避免第四行两个功能键一深一浅。
+                LayoutSwitchKey("!?#", PickerWindow.Key.Symbol.name, 0.15f),
                 LayoutSwitchKey("ABC", TextKeyboard.Name, 0f),
                 NumPadKey("0", 0xffb0, 30f, 0f),
                 NumPadKey(".", 0xffae, 23f, 0f, KeyDef.Appearance.Variant.Alternative),

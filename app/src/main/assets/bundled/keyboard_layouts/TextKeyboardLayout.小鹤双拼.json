@@ -40,7 +40,7 @@
         {"type":"BackspaceKey","swipeUp":{"macro":[{"type":"tap","keys":[{"fcitx":"Escape"}]}]}}
       ],
       [
-        {"type":"LayoutSwitchKey","label":"?123","subLabel":"Number","weight":0.22,"textColorMonet":"theme:keyTextColor","backgroundColorMonet":"theme:accentKeyBackgroundColor"},
+        {"type":"LayoutSwitchKey","label":"?123","subLabel":"Number","weight":0.22,"textColorMonet":"theme:accentKeyTextColor","backgroundColorMonet":"theme:accentKeyBackgroundColor"},
         {"type":"MacroKey","label":",","swipeUpLabel":"。","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"comma"}]}]},"swipeUp":{"macro":[{"type":"tap","keys":[{"fcitx":"period"}]}]}},
         {"type":"SpaceKey","weight":0.43},
         {"type":"ReturnKey","weight":0.25,"swipeUp":{"macro":[{"type":"app","id":"clipboard"}]}}
