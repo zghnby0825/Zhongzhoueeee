@@ -2,6 +2,8 @@
 package org.fcitx.fcitx5.android.ui.main.settings.assistant
 
 import android.content.Context
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.InputFilter
@@ -14,6 +16,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.view.Gravity
 import androidx.core.widget.NestedScrollView
+import com.google.android.material.R as MaterialR
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
@@ -49,7 +52,16 @@ internal class AssistantPanel(context: Context, private val scope: CoroutineScop
     private var configurationInitialized = false
     internal val scrollingHeaderHost = LinearLayout(ui).apply { orientation = VERTICAL }
     private val body = LinearLayout(ui).apply { orientation = VERTICAL }
-    private val viewport = NestedScrollView(ui).apply {
+    private val viewport = object : NestedScrollView(ui) {
+        override fun computeScrollDeltaToGetChildRectOnScreen(rect: Rect): Int {
+            // Selectable text can request its full bounds on focus and when the title resizes
+            // the viewport. Keep a visible portion of a tall block in place during touch browsing.
+            if (isInTouchMode && rect.height() >= height && rect.top < scrollY + height && rect.bottom > scrollY) {
+                return 0
+            }
+            return super.computeScrollDeltaToGetChildRectOnScreen(rect)
+        }
+    }.apply {
         id = R.id.assistant_conversation_scroll
         isFillViewport = true
         addView(body, android.widget.FrameLayout.LayoutParams(-1, -2))
@@ -119,7 +131,7 @@ internal class AssistantPanel(context: Context, private val scope: CoroutineScop
             }
             else configuration.visibility = GONE
             if (configuration.visibility == VISIBLE) viewport.post {
-                    val bounds = android.graphics.Rect(0, 0, configuration.width, configuration.height)
+                    val bounds = Rect(0, 0, configuration.width, configuration.height)
                     body.offsetDescendantRectToMyCoords(configuration, bounds)
                     viewport.smoothScrollTo(0, bounds.top)
                 }
@@ -251,7 +263,7 @@ internal class AssistantPanel(context: Context, private val scope: CoroutineScop
     private fun block() = full().apply { topMargin = dp(8); bottomMargin = dp(4) }
     private fun text(value: String) = MaterialTextView(ui).apply {
         text = value; textSize = 14f
-        setTextColor(ui.settingsColor(com.google.android.material.R.attr.colorOnSurface))
+        setTextColor(ui.settingsColor(MaterialR.attr.colorOnSurface))
     }
 
     private fun field(parent: LinearLayout, label: Int, type: Int, limit: Int): TextInputEditText {
@@ -320,11 +332,30 @@ internal class AssistantPanel(context: Context, private val scope: CoroutineScop
         val messages = runCatching { history.read() }.getOrDefault(emptyList())
         if (messages.isEmpty()) transcript.addView(text(ui.getString(R.string.assistant_history_empty)), block())
         messages.forEach { item ->
-            transcript.addView(text(ui.getString(if (item.role == "user") R.string.assistant_history_user else R.string.assistant_history_reply)).apply {
+            val outgoing = item.role == "user"
+            val label = if (outgoing) R.string.assistant_history_user else R.string.assistant_history_reply
+            transcript.addView(text(ui.getString(label)).apply {
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
+                if (outgoing) gravity = Gravity.END
             }, block())
-            transcript.addView(if (item.role == "assistant") AssistantMarkdownView(ui).apply { setMarkdown(item.text) }
-                else text(item.text).apply { setTextIsSelectable(true) }, full())
+            if (outgoing) {
+                val bubble = text(item.text).apply {
+                    setTextIsSelectable(true)
+                    setTextColor(ui.settingsColor(MaterialR.attr.colorOnPrimaryContainer))
+                    background = GradientDrawable().apply {
+                        setColor(ui.settingsColor(MaterialR.attr.colorPrimaryContainer))
+                        cornerRadius = dp(16).toFloat()
+                    }
+                    maxWidth = dp(560)
+                    setPaddingRelative(dp(12), dp(8), dp(12), dp(8))
+                }
+                transcript.addView(bubble, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    gravity = Gravity.END
+                    marginStart = dp(40)
+                })
+            } else {
+                transcript.addView(AssistantMarkdownView(ui).apply { setMarkdown(item.text) }, full())
+            }
         }
     }
 

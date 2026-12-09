@@ -104,6 +104,57 @@ class MacroInputControllerTest {
         assertEquals(listOf("shift down", "A down", "A up", "shift up"), events)
     }
 
+    @Test fun nextInputReleasesTransientShiftBeforeItsDownAndPreservesIntentionalHolds() {
+        val held = controller.begin(Job()) { true }
+        press(held, ctrl, "ctrl")
+        held.finish(completed = true)
+        val first = controller.begin(Job()) { true }
+        val tap = first.press(KeyRef.Fcitx("H"), transientTap = true)
+        tap.send({ events += "shift down" }, { events += "shift up" })
+        tap.send({ events += "H down" }, { events += "H up" })
+        controller.releaseTransientTaps()
+        val next = controller.begin(Job()) { true }
+        press(next, key, "e")
+        assertEquals(listOf("down:ctrl", "shift down", "H down", "H up", "shift up", "down:e"), events)
+        tap.release()
+        first.finish(completed = true)
+        assertEquals(6, events.size)
+        next.finish(completed = false)
+        controller.cancelAll()
+        assertEquals(listOf("up:e:true", "up:ctrl:true"), events.takeLast(2))
+    }
+
+    @Test fun failedTransientReleaseDoesNotInterruptCleanupOrTheNextInput() {
+        val execution = controller.begin(Job()) { true }
+        val first = execution.press(ctrl, transientTap = true)
+        first.send({}, { events += "ctrl up" })
+        val second = execution.press(key, transientTap = true)
+        second.send({}, { events += "shift up" })
+        second.send({}, {
+            events += "key up"
+            error("release failed")
+        })
+
+        controller.releaseTransientTaps()
+        val next = controller.begin(Job()) { true }
+        press(next, key, "next")
+        assertEquals(listOf("key up", "shift up", "release failed", "ctrl up", "down:next"), events)
+        first.release()
+        second.release()
+        assertEquals(5, events.size)
+    }
+
+    @Test fun isolatedTransientTapRemainsHeldUntilItsReleaseOrCancellation() {
+        val execution = controller.begin(Job()) { true }
+        val tap = execution.press(key, transientTap = true)
+        tap.send({ events += "down" }, { events += "up:$it" })
+        assertEquals(listOf("down"), events)
+        controller.cancelAll()
+        controller.releaseTransientTaps()
+        tap.release()
+        assertEquals(listOf("down", "up:true"), events)
+    }
+
     @Test fun aDispatchFailureStillReleasesThePartiallySentPress() {
         val execution = controller.begin(Job()) { true }
         val press = execution.press(key)

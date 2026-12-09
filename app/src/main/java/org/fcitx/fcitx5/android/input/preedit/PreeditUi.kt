@@ -19,11 +19,17 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.annotation.ColorInt
 import androidx.core.text.buildSpannedString
+import org.fcitx.fcitx5.android.R
+import org.fcitx.fcitx5.android.data.theme.ThemeSurface
+import org.fcitx.fcitx5.android.data.theme.surfaceDrawable
 import org.fcitx.fcitx5.android.core.FcitxEvent
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.input.bar.ContinuousCornerGeometry
 import org.fcitx.fcitx5.android.input.bar.PreeditShapeDrawable
 import org.fcitx.fcitx5.android.input.font.FontProviders
+import org.fcitx.fcitx5.android.input.font.FontFaceSpans
+import org.fcitx.fcitx5.android.input.font.FontRole
+import org.fcitx.fcitx5.android.input.strokeSequenceGlyphs
 import splitties.dimensions.dp
 import splitties.views.dsl.core.Ui
 import splitties.views.dsl.core.add
@@ -59,7 +65,7 @@ open class PreeditUi(
 
     private val cursorSpan: CursorSpan
         get() = cursorSpanCache
-            ?: CursorSpan(ctx, theme.keyTextColor, upView.paint.fontMetricsInt)
+            ?: CursorSpan(ctx, theme.candidateTextColor, upView.paint.fontMetricsInt)
                 .also { cursorSpanCache = it }
 
     /**
@@ -78,10 +84,11 @@ open class PreeditUi(
         val fontSize = FontProviders.getFontSize("preedit_font", 16f)
         view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, fontSize)
         view.typeface = FontProviders.resolveTypeface("preedit_font", view.typeface)
+        FontFaceSpans.bind(view, FontRole.Preedit, view.typeface.style)
     }
 
     private fun createTextView() = textView {
-        setTextColor(theme.keyTextColor)
+        setTextColor(theme.candidateTextColor)
         setupTextView?.invoke(this)
         applyConfiguredFont(this)
     }
@@ -196,7 +203,10 @@ open class PreeditUi(
         }
     }
 
-    private val wrapper = ContentWrapper(ctx, content, cardTopRadiusProvider, preeditRadiusProvider)
+    private val surface = theme.surfaceDrawable(ThemeSurface.PREEDIT)
+    private val wrapper = ContentWrapper(ctx, content, cardTopRadiusProvider, preeditRadiusProvider).apply {
+        if (surface != null) background = surface
+    }
 
     override val root: View = FrameLayout(ctx).apply {
         clipChildren = false
@@ -246,7 +256,7 @@ open class PreeditUi(
         }
 
     fun configureDecoration(@ColorInt color: Int) {
-        wrapper.configureDecoration(color)
+        if (surface == null) wrapper.configureDecoration(color)
     }
 
     private fun updateTextView(view: TextView, str: CharSequence, visible: Boolean) {
@@ -273,8 +283,24 @@ open class PreeditUi(
                 else inputPanel.auxUp.length + it
             }
         }
-        val downString = inputPanel.auxDown.toSpannedString(activeBkg)
-        val hasUp = upString.isNotEmpty()
+        val showStrokeWarning = inputPanel.stroke.truncated &&
+            (inputPanel.stroke.available || inputPanel.stroke.sequence.isNotEmpty())
+        val originalDown = inputPanel.auxDown.toSpannedString(activeBkg)
+        // Filter columns stay five plain items. Report incomplete scans in the existing
+        // auxiliary text row instead, without putting status text into engine preedit.
+        val downString = if (!showStrokeWarning) originalDown else buildSpannedString {
+            append(originalDown)
+            if (isNotEmpty()) append(' ')
+            append(ctx.getString(R.string.stroke_filter_incomplete))
+        }
+        downView.contentDescription = if (showStrokeWarning) buildString {
+            if (originalDown.isNotEmpty()) { append(originalDown); append(' ') }
+            append(ctx.getString(R.string.stroke_filter_truncated))
+        } else null
+        val strokeGlyphs = if (inputPanel.stroke.available) {
+            strokeSequenceGlyphs(inputPanel.stroke.sequence)
+        } else ""
+        val hasUp = upString.isNotEmpty() || strokeGlyphs.isNotEmpty()
         val hasDown = downString.isNotEmpty()
         visible = hasUp || hasDown
         if (!visible) {
@@ -290,7 +316,15 @@ open class PreeditUi(
             setSpan(cursorSpan, upCursor, upCursor + 1, Spanned.SPAN_INCLUSIVE_EXCLUSIVE)
             append(upString, upCursor, upString.length)
         }
-        updateTextView(upView, upStringWithCursor, hasUp)
+        // Decorate only this UI's text, after the original cursor has been placed.
+        // The suffix is never part of FormattedText/ClientPreedit or engine input.
+        // Appending after cursor rendering also keeps an end cursor out of strokes.
+        val upStringWithStrokes = if (strokeGlyphs.isEmpty()) upStringWithCursor else buildSpannedString {
+            append(upStringWithCursor)
+            if (isNotEmpty()) append(' ')
+            append(strokeGlyphs)
+        }
+        updateTextView(upView, upStringWithStrokes, hasUp)
         updateTextView(downView, downString, hasDown)
     }
 }

@@ -224,7 +224,8 @@ class StickyModifierDispatchTest {
             latch(service, StickyModifier.Ctrl)
             ReflectionHelpers.callInstanceMethod<Unit>(
                 keyboard, "onStickyConsumableAction",
-                ClassParameter.from(KeyAction::class.java, KeyAction.SymAction(KeySym('_'.code)))
+                ClassParameter.from(KeyAction::class.java, KeyAction.SymAction(KeySym('_'.code))),
+                ClassParameter.from(Char::class.javaObjectType, null)
             )
             assertShortcut(service, KeyEvent.KEYCODE_MINUS, 12, shift = true)
             assertTrue(recorded.isEmpty())

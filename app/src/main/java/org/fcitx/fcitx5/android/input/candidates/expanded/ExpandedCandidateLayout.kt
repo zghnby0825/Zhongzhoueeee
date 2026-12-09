@@ -8,13 +8,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.drawable.Drawable
-import android.graphics.Typeface
-import android.text.SpannableStringBuilder
-import android.text.Spanned
-import android.text.style.ForegroundColorSpan
-import android.text.style.RelativeSizeSpan
-import android.text.style.StyleSpan
 import android.view.Gravity
+import android.widget.ScrollView
 import androidx.constraintlayout.widget.ConstraintLayout
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.theme.Theme
@@ -25,7 +20,6 @@ import org.fcitx.fcitx5.android.input.keyboard.ImageKeyView
 import org.fcitx.fcitx5.android.input.keyboard.ImageLayoutSwitchKey
 import org.fcitx.fcitx5.android.input.keyboard.KeyDef
 import org.fcitx.fcitx5.android.input.keyboard.ReturnKey
-import org.fcitx.fcitx5.android.input.keyboard.TextKeyView
 import org.fcitx.fcitx5.android.utils.setVerticalScrollbarThumbColor
 import org.fcitx.fcitx5.android.utils.singleSideBorderDrawable
 import splitties.dimensions.dp
@@ -47,9 +41,9 @@ import splitties.views.dsl.recyclerview.recyclerView
 import splitties.views.imageResource
 
 @SuppressLint("ViewConstructor")
-class ExpandedCandidateLayout(context: Context, private val theme: Theme) : ConstraintLayout(context) {
+class ExpandedCandidateLayout(context: Context, theme: Theme) : ConstraintLayout(context) {
 
-    class Keyboard(context: Context, theme: Theme) : BaseKeyboard(context, theme, { Layout }, { null }) {
+    class Keyboard(context: Context, theme: Theme) : BaseKeyboard(context, theme, { Layout }, themeKeyGroup = "candidate-navigation") {
         override fun currentLayoutSignature(): String = "ExpandedCandidate"
 
         companion object {
@@ -101,11 +95,6 @@ class ExpandedCandidateLayout(context: Context, private val theme: Theme) : Cons
         }
     }
 
-    companion object {
-        /** 「全/字」键的视图 id/tag，测试和窗口都用它定位。 */
-        const val SingleFirstKeyId = 0xff57
-    }
-
     private val keyBorder by ThemeManager.prefs.keyBorder
     private val keyVerticalMargin by ThemeManager.prefs.keyVerticalMargin
     private val keyVerticalMarginLandscape by ThemeManager.prefs.keyVerticalMarginLandscape
@@ -117,6 +106,22 @@ class ExpandedCandidateLayout(context: Context, private val theme: Theme) : Cons
     }
 
     val tabsContainer = constraintLayout()
+    var strokeActionListener: ((org.fcitx.fcitx5.android.core.StrokeActionTarget) -> Unit)? = null
+    val strokeBar = org.fcitx.fcitx5.android.input.keyboard.StrokeFilterBar(
+        context, theme, true,
+        style = org.fcitx.fcitx5.android.input.keyboard.StrokeFilterBar.Style.EXPANDED
+    ) {
+        strokeActionListener?.invoke(it)
+    }.apply { visibility = android.view.View.GONE }
+
+    // Like the syllable list, fixed-height filter rows stay reachable on short keyboards.
+    val strokeScroll = ScrollView(context).apply {
+        visibility = android.view.View.GONE
+        isScrollbarFadingEnabled = false
+        scrollBarSize = dp(1)
+        setVerticalScrollbarThumbColor(theme.candidateTextColor)
+        addView(strokeBar, android.widget.FrameLayout.LayoutParams(matchParent, wrapContent))
+    }
 
     val scrollableTabs = recyclerView {
         itemAnimator = null
@@ -132,61 +137,6 @@ class ExpandedCandidateLayout(context: Context, private val theme: Theme) : Cons
         overScrollMode = OVER_SCROLL_NEVER
         isNestedScrollingEnabled = false
         isVerticalScrollBarEnabled = false
-    }
-
-    /**
-     * 「全/字」按键：固定在音节栏下方，不随音节列表滚动。
-     *
-     * 复用键帽主题和候选项的单行高度，音节栏约束在按钮上方。
-     * 「全/字」同时显示，当前状态的字加粗，另一个缩小变淡。
-     */
-    val singleFirstKey = TextKeyView(
-        context,
-        theme,
-        KeyDef.Appearance.Text(
-            displayText = "",
-            textSize = 16f,
-            percentWidth = 1f,
-            variant = KeyDef.Appearance.Variant.Alternative,
-            viewId = SingleFirstKeyId
-        )
-    ).apply {
-        tag = SingleFirstKeyId
-        mainText.text = singleFirstLabelText(false)
-    }
-
-    /** 当前是否「单字优先」。仅界面状态，引擎侧在一次组字结束后会自行清除。 */
-    var singleFirst = false
-        private set
-
-    fun setSingleFirst(value: Boolean) {
-        singleFirst = value
-        singleFirstKey.mainText.text = singleFirstLabelText(value)
-    }
-
-    /**
-     * 「全/字」同时显示：当前状态的字保持原字号并加粗，未选中的缩小为 0.8 倍并降低不透明度。
-     * 不放大当前字，放大后字头会超出键面被裁掉。
-     */
-    private fun singleFirstLabelText(single: Boolean): CharSequence {
-        val builder = SpannableStringBuilder("全/字")
-        val dim = (theme.altKeyTextColor and 0x00FFFFFF) or (0x80 shl 24)
-        fun style(start: Int, on: Boolean) {
-            val end = start + 1
-            if (on) {
-                builder.setSpan(StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                builder.setSpan(ForegroundColorSpan(theme.altKeyTextColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            } else {
-                builder.setSpan(RelativeSizeSpan(0.8f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                builder.setSpan(ForegroundColorSpan(dim), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-        }
-        style(0, !single)
-        style(2, single)
-        // 分隔符「/」始终用淡色小号，不抢当前状态的视觉。
-        builder.setSpan(RelativeSizeSpan(0.8f), 1, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        builder.setSpan(ForegroundColorSpan(dim), 1, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        return builder
     }
 
     var pageUpBtn: ImageKeyView? = null
@@ -210,18 +160,14 @@ class ExpandedCandidateLayout(context: Context, private val theme: Theme) : Cons
                 singleSideBorderDrawable(dp(1), theme.dividerColor, Gravity.LEFT, inset)
         }
 
-        add(singleFirstKey, lParams(0, resources.getDimensionPixelSize(R.dimen.expanded_candidate_row_height)) {
-            matchConstraintPercentWidth = 0.15f
-            leftOfParent()
-            bottomOfParent()
-        })
         add(tabsContainer, lParams {
             matchConstraintPercentWidth = 0.15f
             topOfParent()
             leftOfParent()
-            above(singleFirstKey)
+            bottomOfParent()
         })
         tabsContainer.apply {
+            add(strokeScroll, lParams(matchParent, matchParent))
             add(scrollableTabs, lParams(matchParent, 0) {
                 topOfParent()
                 centerHorizontally()
@@ -234,9 +180,7 @@ class ExpandedCandidateLayout(context: Context, private val theme: Theme) : Cons
         }
         add(recyclerView, lParams {
             topOfParent()
-            // 不依赖 tabsContainer：音节栏为空时它是 GONE，会坍缩到最左边，
-            // 列表就会铺到「全/字」键下面。
-            leftToRightOf(singleFirstKey)
+            leftToRightOf(tabsContainer)
             rightToLeftOf(embeddedKeyboard)
             bottomOfParent()
         })

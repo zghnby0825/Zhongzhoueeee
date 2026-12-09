@@ -4,6 +4,7 @@ import android.content.res.ColorStateList
 import android.text.TextUtils
 import android.view.View
 import android.widget.ImageView
+import org.fcitx.fcitx5.android.data.theme.IconTheme
 import org.fcitx.fcitx5.android.data.theme.IconThemeManager
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
 import kotlin.math.min
@@ -15,6 +16,19 @@ internal class KeyFaceIconLayer(private val key: TextKeyView, private val image:
     private var lastInk = 0
     private var lastAllowWide = false
     private var lastIconRevision = -1
+    private var sharedLetterSizePx: Int? = null
+
+    val isLetterIcon = key.themedLetterIconSlots != null || key.themedIconSlot in IconTheme.LETTER_SLOTS
+    val preferredVisibleLetterSizePx: Int?
+        get() = sizePx.takeIf { image.visibility == View.VISIBLE }
+    var shrinkToFitSizePx: Int? = null
+        private set
+
+    fun applySharedLetterSize(size: Int?): Boolean {
+        if (size == sharedLetterSizePx) return false
+        sharedLetterSizePx = size
+        return refresh()
+    }
 
     private fun bucket(size: Int) = (size / SIZE_BUCKET_PX * SIZE_BUCKET_PX).coerceAtLeast(SIZE_BUCKET_PX)
 
@@ -34,10 +48,10 @@ internal class KeyFaceIconLayer(private val key: TextKeyView, private val image:
     }
 
     private fun bind(size: Int, availableWidth: Int, force: Boolean = false): Boolean {
-        val ink = key.mainText.currentTextColor
+        val ink = key.resolveKeyFaceIconColor()
         val revision = IconThemeManager.iconRevision
         val allowWide = key.canWidenIconSlot && ThemeManager.prefs.wideKeyFaceIcons.getValue()
-        val widthChanged = availableWidth != availableWidthPx && (allowWide || key.themedLetterIconPair != null)
+        val widthChanged = availableWidth != availableWidthPx && (allowWide || key.themedLetterIconSlots != null)
         availableWidthPx = availableWidth
         if (!force && size == sizePx && !widthChanged &&
             ink == lastInk && allowWide == lastAllowWide && revision == lastIconRevision
@@ -50,8 +64,9 @@ internal class KeyFaceIconLayer(private val key: TextKeyView, private val image:
         lastAllowWide = allowWide
         lastIconRevision = revision
         val info = IconThemeManager.resolveKeyFaceIcon(
-            key.themedIconSlot, key.themedLetterIconPair, size, availableWidth, ink, allowWide
+            key.themedIconSlot, key.themedLetterIconSlots, size, availableWidth, ink, allowWide, sharedLetterSizePx
         )
+        shrinkToFitSizePx = info?.fittingLetterSizePx?.takeIf { it < size }
         val params = image.layoutParams
         val resized = info != null && (params.width != info.widthPx || params.height != info.heightPx)
         if (info != null && resized) {

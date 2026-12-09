@@ -249,5 +249,10 @@ data class AuxBarAction(
     val id: Int,
     val text: String,
     val isSeparator: Boolean = false,
-    val tabTarget: CandidateTabActionTarget? = null
+    val tabTarget: CandidateTabActionTarget? = null,
+    /** Direct-Rime stroke toolbar action; ordinary candidate tabs leave this null. */
+    val strokeTarget: StrokeActionTarget? = null,
+    /** Optional accessible name when the visible label is a stroke glyph. */
+    val accessibilityLabel: String? = null,
+    val enabled: Boolean = true
 )

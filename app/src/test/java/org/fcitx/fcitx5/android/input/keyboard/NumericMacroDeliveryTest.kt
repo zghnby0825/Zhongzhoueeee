@@ -57,7 +57,7 @@ import org.robolectric.annotation.Implements
 import org.robolectric.util.ReflectionHelpers
 import org.robolectric.util.ReflectionHelpers.ClassParameter
 
-/** Exercises Sandy's real digit macros through the service queue and editor fallback. */
+/** Exercises text and numeric macro taps through the service queue and editor fallback. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = FcitxApplication::class,
     shadows = [EditorApplicationShadow::class, NumericMacroConnectionShadow::class, FcitxDaemonTestShadow::class])
@@ -81,11 +81,27 @@ class NumericMacroDeliveryTest {
         }
     }
 
-    private fun withKeyboard(inputType: Int, block: (TextKeyboard, FcitxInputMethodService, TextOnlyConnection, MutableList<FcitxEvent.KeyEvent>) -> Unit) {
+    private fun sandyDigitLayout(): JsonObject {
         val sandy = Json.parseToJsonElement(fixture(
             "src/main/assets/bundled/keyboard_layouts/TextKeyboardLayout.Sandy-数字行26+万象九键.json"
         ).readText()).jsonObject
-        val layout = JsonObject(mapOf("default" to sandy.getValue("数字").jsonObject.getValue("default")))
+        return JsonObject(mapOf("default" to sandy.getValue("数字").jsonObject.getValue("default")))
+    }
+
+    private fun letterLayout(label: String = "A", displayText: String = label): JsonObject {
+        val tap = """{"macro":[{"type":"tap","keys":[{"fcitx":"A"}]}]}"""
+        return Json.parseToJsonElement("""
+            {"default":[[{"type":"MacroKey","label":"$label","displayText":"$displayText",
+                "tap":$tap}]]}
+        """).jsonObject
+    }
+
+    private fun withKeyboard(
+        inputType: Int,
+        layout: JsonObject = sandyDigitLayout(),
+        onAction: (KeyAction) -> Unit = {},
+        block: (TextKeyboard, FcitxInputMethodService, TextOnlyConnection, MutableList<FcitxEvent.KeyEvent>) -> Unit,
+    ) {
         TextKeyboard.withPreviewLayout(layout) {
             val gate = InputKeyGate().apply { running(); prepare(1, true); resolve(1, true) }
             FcitxDaemonTestShadow.install(object : FcitxDaemonTestDelegate {
@@ -98,7 +114,11 @@ class NumericMacroDeliveryTest {
             val events = mutableListOf<FcitxEvent.KeyEvent>()
             val api = Proxy.newProxyInstance(FcitxAPI::class.java.classLoader, arrayOf(FcitxAPI::class.java)) { _, method, args ->
                 check(method.name.startsWith("sendKey")) { "Unexpected engine call ${method.name}" }
-                val sym = KeySym(args!![0] as Int)
+                val sym = KeySym(when (val key = args!![0]) {
+                    is Int -> key
+                    is String -> key.single().code
+                    else -> error("Unexpected keysym $key")
+                })
                 events += FcitxEvent.KeyEvent(FcitxEvent.KeyEvent.Data(
                     sym, KeyStates((args[1] as Int).toUInt()), sym.editorUnicode, args[3] as Boolean, args[4] as Int
                 ))
@@ -126,7 +146,12 @@ class NumericMacroDeliveryTest {
                 keyboard.onInputMethodUpdate(entry)
                 activity.get().setContentView(keyboard)
                 keyboard.onAttach()
-                keyboard.keyActionListener = KeyActionListener { _, _ -> }
+                keyboard.keyActionListener = KeyActionListener { action, _ ->
+                    onAction(action)
+                    if (action is KeyAction.FcitxKeyAction) service.postFcitxKeyJob {
+                        sendKey(action.act, action.states.states, action.code, action.up)
+                    }
+                }
                 block(keyboard, service, editor, events)
             } finally {
                 service.macroInput.cancelAll()
@@ -142,17 +167,23 @@ class NumericMacroDeliveryTest {
         }
     }
 
-    private fun click(keyboard: TextKeyboard, digit: Char) {
-        val key = keyboard.allViews.filterIsInstance<TextKeyView>()
-            .first { it.mainText.text.toString() == digit.toString() }
-        assertTrue(key.performClick())
+    private fun key(keyboard: TextKeyboard, label: Char): TextKeyView =
+        keyboard.allViews.filterIsInstance<TextKeyView>()
+            .first { it.mainText.text.toString().equals(label.toString(), ignoreCase = true) }
+
+    private fun click(keyboard: TextKeyboard, label: Char) {
+        assertTrue(key(keyboard, label).performClick())
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(150))
     }
 
-    private fun runMacro(keyboard: TextKeyboard, macro: MacroAction) {
+    private fun runAction(
+        keyboard: TextKeyboard,
+        action: KeyAction,
+        source: KeyActionListener.Source = KeyActionListener.Source.Keyboard,
+    ) {
         ReflectionHelpers.callInstanceMethod<Unit>(keyboard, "onAction",
-            ClassParameter.from(KeyAction::class.java, macro),
-            ClassParameter.from(KeyActionListener.Source::class.java, KeyActionListener.Source.Keyboard))
+            ClassParameter.from(KeyAction::class.java, action),
+            ClassParameter.from(KeyActionListener.Source::class.java, source))
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250))
     }
 
@@ -164,6 +195,7 @@ class NumericMacroDeliveryTest {
             withTimeout(5_000) { job.join() }
             assertFalse(job.isCancelled)
         }
+        assertTrue(jobs.tryReceive().isFailure)
     }
 
     private fun deliver(service: FcitxInputMethodService, events: List<FcitxEvent.KeyEvent>) {
@@ -209,7 +241,7 @@ class NumericMacroDeliveryTest {
         withKeyboard(InputType.TYPE_CLASS_NUMBER) { keyboard, service, editor, events ->
             val key = KeyRef.Fcitx("KP_1")
             val macro = MacroAction(listOf(MacroStep.Down(listOf(key)), MacroStep.Up(listOf(key))))
-            runMacro(keyboard, macro)
+            runAction(keyboard, macro)
             runQueuedKeys(service, 2)
             assertTrue(events.none { it.data.states.virtual })
             NumericMacroConnectionShadow.connection = editor
@@ -224,7 +256,7 @@ class NumericMacroDeliveryTest {
             val modifier = KeyRef.Android(KeyEvent.KEYCODE_CTRL_LEFT)
             val macro = MacroAction(listOf(MacroStep.Shortcut(listOf(modifier), KeyRef.Fcitx("KP_1"))))
             NumericMacroConnectionShadow.connection = editor
-            runMacro(keyboard, macro)
+            runAction(keyboard, macro)
             runQueuedKeys(service, 2)
             assertTrue(events.none { it.data.states.virtual })
             deliver(service, events)
@@ -256,6 +288,88 @@ class NumericMacroDeliveryTest {
             assertTrue(editor.events.all { it.isCtrlPressed })
             assertTrue(editor.text.isEmpty())
         }
+    }
+
+    @Test fun labelledLetterTapCommitsOnceThroughTheAlphabetPath() {
+        val actions = mutableListOf<KeyAction>()
+        withKeyboard(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, letterLayout(), actions::add) {
+                keyboard, service, editor, events ->
+            NumericMacroConnectionShadow.connection = editor
+            click(keyboard, 'A')
+            runQueuedKeys(service, 1)
+            assertEquals(listOf(KeyAction.FcitxKeyAction("a")), actions)
+            val event = events.single().data
+            assertEquals('a'.code, event.sym.sym)
+            assertTrue(event.states.virtual)
+            assertFalse(event.up)
+            deliver(service, events)
+            assertEquals("a", editor.text.toString())
+            assertTrue(editor.events.isEmpty())
+        }
+    }
+
+    @Test fun conflictingLabelsAndPopupMacrosKeepPhysicalKeyEvents() {
+        withKeyboard(InputType.TYPE_CLASS_TEXT, letterLayout(displayText = "G")) { keyboard, service, editor, events ->
+            NumericMacroConnectionShadow.connection = editor
+            click(keyboard, 'G')
+            runQueuedKeys(service, 2)
+            assertPhysicalTap(events, 'a')
+        }
+        withKeyboard(InputType.TYPE_CLASS_TEXT, letterLayout()) { keyboard, service, editor, events ->
+            NumericMacroConnectionShadow.connection = editor
+            val macro = MacroAction(listOf(MacroStep.Tap(listOf(KeyRef.Fcitx("a")))))
+            runAction(keyboard, macro, KeyActionListener.Source.Popup)
+            runQueuedKeys(service, 2)
+            assertPhysicalTap(events, 'a')
+        }
+    }
+
+    @Test fun letterTapsInSpecializedEditorsKeepPhysicalKeyEvents() {
+        val editorTypes = listOf(InputType.TYPE_CLASS_NUMBER,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        editorTypes.forEach { inputType ->
+            withKeyboard(inputType, letterLayout()) { keyboard, service, editor, events ->
+                NumericMacroConnectionShadow.connection = editor
+                click(keyboard, 'A')
+                runQueuedKeys(service, 2)
+                assertPhysicalTap(events, 'a')
+            }
+        }
+    }
+
+    @Test fun heldKeysAndShiftKeepPhysicalLetterTaps() {
+        withKeyboard(InputType.TYPE_CLASS_TEXT, letterLayout()) { keyboard, service, editor, events ->
+            NumericMacroConnectionShadow.connection = editor
+            val held = KeyRef.Fcitx("b")
+            runAction(keyboard, MacroAction(listOf(MacroStep.Down(listOf(held)))))
+            click(keyboard, 'A')
+            runAction(keyboard, MacroAction(listOf(MacroStep.Up(listOf(held)))))
+            runQueuedKeys(service, 4)
+            assertEquals(listOf('b', 'a', 'a', 'b').map(Char::code), events.map { it.data.sym.sym })
+            assertEquals(listOf(false, false, true, true), events.map { it.data.up })
+            assertTrue(events.none { it.data.states.virtual })
+
+            events.clear()
+            runAction(keyboard, KeyAction.CapsAction(lock = false))
+            click(keyboard, 'A')
+            runQueuedKeys(service, 4)
+            val shift = FcitxKeyMapping.FcitxKey_Shift_L
+            assertEquals(listOf(shift, 'A'.code, 'A'.code, shift), events.map { it.data.sym.sym })
+            assertEquals(listOf(false, false, true, true), events.map { it.data.up })
+            assertTrue(events.none { it.data.states.virtual })
+
+            events.clear()
+            click(keyboard, 'A')
+            runQueuedKeys(service, 1)
+            assertTrue(events.single().data.states.virtual)
+        }
+    }
+
+    private fun assertPhysicalTap(events: List<FcitxEvent.KeyEvent>, char: Char) {
+        assertEquals(listOf(char.code, char.code), events.map { it.data.sym.sym })
+        assertEquals(listOf(false, true), events.map { it.data.up })
+        assertTrue(events.none { it.data.states.virtual })
     }
 }
 

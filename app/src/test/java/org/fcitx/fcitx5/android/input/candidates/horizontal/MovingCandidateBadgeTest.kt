@@ -84,7 +84,8 @@ class MovingCandidateBadgeTest {
 
     private fun word(text: String, label: String = "") = CandidateWord(label, text, "", false)
     private fun badge(holder: CandidateViewHolder) = holder.ui.root.getChildAt(1) as TextView
-    private fun highlight(holder: CandidateViewHolder) = (holder.ui.root.getChildAt(0) as View).background
+    private fun highlight(holder: CandidateViewHolder) =
+        requireNotNull(holder.ui.root.getChildAt(0).background)
     private fun layout(view: RecyclerView) {
         shadowOf(Looper.getMainLooper()).idle()
         view.measure(View.MeasureSpec.makeMeasureSpec(1400, View.MeasureSpec.EXACTLY),
@@ -165,8 +166,10 @@ class MovingCandidateBadgeTest {
         layout(view)
         val first = view.findViewHolderForAdapterPosition(0) as CandidateViewHolder
         val second = view.findViewHolderForAdapterPosition(1) as CandidateViewHolder
-        assertNotNull(highlight(first))
-        assertNull(highlight(second))
+        val firstHighlight = highlight(first)
+        val secondHighlight = highlight(second)
+        assertEquals(255, firstHighlight.alpha)
+        assertEquals(0, secondHighlight.alpha)
         adapter.fullBinds = 0
         adapter.payloadBinds = 0
 
@@ -177,8 +180,10 @@ class MovingCandidateBadgeTest {
         assertTrue(adapter.payloadBinds >= 2)
         assertSame(first, view.findViewHolderForAdapterPosition(0))
         assertSame(second, view.findViewHolderForAdapterPosition(1))
-        assertNull(highlight(first))
-        assertNotNull(highlight(second))
+        assertSame(firstHighlight, highlight(first))
+        assertSame(secondHighlight, highlight(second))
+        assertEquals(0, firstHighlight.alpha)
+        assertEquals(255, secondHighlight.alpha)
         assertEquals("a", first.candidate.text)
         assertEquals("b", second.candidate.text)
     }
@@ -188,8 +193,10 @@ class MovingCandidateBadgeTest {
         layout(view)
         val oldD = view.findViewHolderForAdapterPosition(2) as CandidateViewHolder
         val oldE = view.findViewHolderForAdapterPosition(3) as CandidateViewHolder
-        assertNotNull(highlight(oldD))
-        assertNull(highlight(oldE))
+        val dHighlight = highlight(oldD)
+        val eHighlight = highlight(oldE)
+        assertEquals(255, dHighlight.alpha)
+        assertEquals(0, eHighlight.alpha)
         adapter.fullBinds = 0
         adapter.payloadBinds = 0
 
@@ -203,8 +210,10 @@ class MovingCandidateBadgeTest {
         assertSame(oldE, movedE)
         assertEquals(1, adapter.fullBinds)
         assertTrue(adapter.payloadBinds >= 4)
-        assertNull(highlight(movedD))
-        assertNotNull(highlight(movedE))
+        assertSame(dHighlight, highlight(movedD))
+        assertSame(eHighlight, highlight(movedE))
+        assertEquals(0, dHighlight.alpha)
+        assertEquals(255, eHighlight.alpha)
         assertEquals("4", badge(movedD).text.toString())
         assertEquals("5", badge(movedE).text.toString())
     }

@@ -139,6 +139,9 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
 
     private val touchSlop: Float = ViewConfiguration.get(ctx).scaledTouchSlop.toFloat()
     internal var letterTapHandoverEnabled = false
+    internal var strokeStartEnabled = false
+    internal val strokeTakeoverBlocked: Boolean
+        get() = longPressFired || longPressTriggered || repeatStarted || holdSwipeArmed || gestureConsumed
     private var tapPointerId = -1
     private var trackingOverlappingTap = false
     private var overlappingTap: OverlappingTap? = null

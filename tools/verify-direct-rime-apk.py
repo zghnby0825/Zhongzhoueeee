@@ -36,6 +36,32 @@ def verify_clipboard_rules(apk, descriptor):
     return {"commit": commit, "sha256": expected["data.min.json"], "providers": providers}
 
 
+def verify_stroke_data(apk, descriptor):
+    """Check the shipped filter table and notices, not only the source-tree copy."""
+    root = Path(__file__).resolve().parent.parent
+    manifest = json.loads((root / "tools/stroke-data/manifest.json").read_text(encoding="utf-8"))
+    table_path = "usr/share/rime-data/stroke-filter.tsv"
+    table = apk.read(f"assets/{table_path}")
+    assert hashlib.sha256(table).hexdigest() == manifest["sha256"], "Stroke table checksum mismatch"
+    assert table_path in descriptor["files"], "Stroke table is not synchronized to Rime shared data"
+    assert descriptor["files"][table_path] == manifest["sha256"], "Stroke descriptor checksum mismatch"
+    notices = "assets/bundled/stroke-licenses/"
+    bundled_manifest = json.loads(apk.read(notices + "manifest.json"))
+    assert bundled_manifest == manifest, "Stroke provenance manifest mismatch"
+    expected_files = {
+        "NOTICE.md": root / "tools/stroke-data/NOTICE.md",
+        "LICENSE.rime-stroke": root / "tools/stroke-data/sources/LICENSE.rime-stroke",
+        "COPYING.GPL-3.0": root / "tools/stroke-data/sources/COPYING.GPL-3.0",
+        "stroke-order.tsv": root / "tools/stroke-data/sources/stroke-order.tsv",
+        "COPYING.project": root / "LICENSE",
+    }
+    for name, source in expected_files.items():
+        assert apk.read(notices + name) == source.read_bytes(), f"Stroke notice missing or altered: {name}"
+    assert not any(name.startswith("bundled/stroke-licenses/") for name in descriptor["files"]), \
+        "Host stroke notices must not be synchronized as Rime files"
+    return {key: manifest[key] for key in ("sha256", "characters", "entries", "mainland_characters")}
+
+
 def dex_classes(data):
     """Read class definitions, rather than mistaking a string reference for a class."""
     assert data[:4] == b"dex\n", "Not a standard APK DEX file"
@@ -162,6 +188,7 @@ def verify(path):
         descriptor = json.loads(apk.read("assets/descriptor.json"))
         assert "README.md" not in descriptor["files"], "Descriptor must not synchronize the obsolete README"
         clipboard_rules = verify_clipboard_rules(apk, descriptor)
+        stroke_data = verify_stroke_data(apk, descriptor)
         for name, digest in descriptor["files"].items():
             if digest:
                 assert f"assets/{name}" in names, f"Descriptor refers to missing asset: {name}"
@@ -170,7 +197,7 @@ def verify(path):
                       "native_dependencies": native_dependencies, "obsolete_picker_classes": unused_picker,
                       "native_compression": native_compression, "retired_frontend_classes": unused_frontend,
                       "legacy_backend_classes": legacy, "dex_files_checked": len(dex_files),
-                      "clearurls": clipboard_rules,
+                      "clearurls": clipboard_rules, "stroke_data": stroke_data,
                       "page_size": max(alignments.values()), "required_alignment_by_abi": alignments}))
 
 

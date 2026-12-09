@@ -65,6 +65,9 @@ class DirectRimeInteractionContractTest {
         val sequenceReads = mutableListOf<Boolean>()
         val actionArguments = mutableListOf<String>()
         var tabsRevision = 30L
+        var strokeSequence = ""
+        var strokeAvailable = false
+        var strokeEpoch = 1L
         var preedit = "ni hao"
         var cursorBytes = 4
         var rawText = "nihao"
@@ -84,7 +87,9 @@ class DirectRimeInteractionContractTest {
         private fun checkOwner() = assertSame(ownerThread, Thread.currentThread())
         private fun nextSnapshot(handled: Boolean) = Snapshot(generation, ++revision, 0, handled, gate, "", preedit,
             schema, false, 0, true, cursorBytes, arrayOf("你"), emptyArray(), arrayOf("同标签"),
-            "Fixture", 0, "你", arrayOf("1"), tabsRevision = tabsRevision).also { current = it }
+            "Fixture", 0, "你", arrayOf("1"), tabsRevision = tabsRevision,
+            strokeSequence = strokeSequence, strokeAvailable = strokeAvailable,
+            strokeEpoch = strokeEpoch).also { current = it }
 
         override fun sequenceKeys(evo: Boolean): Array<String> {
             checkOwner(); sequenceReads += evo; return sequence
@@ -95,7 +100,11 @@ class DirectRimeInteractionContractTest {
             checkOwner()
             assertEquals(generation, value)
             return if (release) Snapshot.reusePresentation(checkNotNull(current), ++revision).also { current = it }
-                else nextSnapshot(true)
+                else {
+                    strokeSequence = ""
+                    if (strokeAvailable) strokeEpoch++
+                    nextSnapshot(true)
+                }
         }
         override fun action(value: Long, previous: Long, action: Int, index: Int, name: String): Snapshot {
             checkOwner()
@@ -103,6 +112,11 @@ class DirectRimeInteractionContractTest {
             assertEquals(revision, previous)
             actions += action to index
             actionArguments += name
+            if (action == 16) strokeSequence += name
+            if (action == 17) {
+                if (index == 1) strokeSequence = strokeSequence.dropLast(1)
+                else { strokeSequence = ""; strokeEpoch++ }
+            }
             if (action == 9) {
                 rawCaret = index
                 cursorBytes = if (rawText == preedit || index <= 2) index else index + 1
@@ -127,6 +141,54 @@ class DirectRimeInteractionContractTest {
                 if (index % 2 == 0) "word-${offset + index / 2}" else "comment-${offset + index / 2}"
             }
         }
+    }
+
+    private suspend fun strokeFixture(): StrokeActionContext {
+        withContext(owner) { native.strokeAvailable = true }
+        backend.sendKey('x', 0u, 0, false, 0)
+        native.clearCalls()
+        return backend.inputPanelCached.stroke.context
+    }
+
+    @Test fun strokeActionsUseLatestOwnerRevisionAndAllowRapidAppendUndo() = runBlocking {
+        val context = strokeFixture()
+        assertTrue(backend.triggerStrokeActionIfCurrent(StrokeActionTarget(context, StrokeOperation.HORIZONTAL)))
+        assertTrue(backend.triggerStrokeActionIfCurrent(StrokeActionTarget(context, StrokeOperation.VERTICAL)))
+        assertEquals("hs", backend.inputPanelCached.stroke.sequence)
+        assertTrue(backend.triggerStrokeActionIfCurrent(StrokeActionTarget(context, StrokeOperation.UNDO)))
+        assertEquals("h", backend.inputPanelCached.stroke.sequence)
+        assertEquals(context, backend.inputPanelCached.stroke.context)
+        assertEquals(listOf(16 to 0, 16 to 0, 17 to 1), native.actions)
+        assertEquals(listOf("h", "s", ""), native.actionArguments)
+    }
+
+    @Test fun strokeClearInvalidatesOldUiTargetsButNotTheRawComposition() = runBlocking {
+        val context = strokeFixture()
+        assertTrue(backend.triggerStrokeActionIfCurrent(StrokeActionTarget(context, StrokeOperation.HORIZONTAL)))
+        assertTrue(backend.triggerStrokeActionIfCurrent(StrokeActionTarget(context, StrokeOperation.CLEAR)))
+        assertEquals("", backend.inputPanelCached.stroke.sequence)
+        assertEquals("ni hao", native.current!!.preedit)
+        assertNotEquals(context, backend.inputPanelCached.stroke.context)
+        native.clearCalls()
+        assertFalse(backend.triggerStrokeActionIfCurrent(StrokeActionTarget(context, StrokeOperation.VERTICAL)))
+        assertTrue(native.actions.isEmpty())
+    }
+
+    @Test fun ordinaryInputAndEditorChangesRejectPendingStrokesBeforeJni() = runBlocking {
+        val context = strokeFixture()
+        backend.sendKey('a', 0u, 0, false, 0)
+        native.clearCalls()
+        assertFalse(backend.triggerStrokeActionIfCurrent(StrokeActionTarget(context, StrokeOperation.HORIZONTAL)))
+        val latest = backend.inputPanelCached.stroke.context
+        backend.invalidateInputSession()
+        assertFalse(backend.triggerStrokeActionIfCurrent(StrokeActionTarget(latest, StrokeOperation.HORIZONTAL)))
+        assertTrue(native.actions.isEmpty())
+    }
+
+    @Test fun nativeUnavailableStrokeCapabilityFailsClosed() = runBlocking {
+        val context = backend.inputPanelCached.stroke.context
+        assertFalse(backend.triggerStrokeActionIfCurrent(StrokeActionTarget(context, StrokeOperation.HORIZONTAL)))
+        assertTrue(native.actions.isEmpty())
     }
 
     private fun evoBindings(vararg bindings: String) = arrayOf("evo-editor-bindings-v1", *bindings)
@@ -360,6 +422,30 @@ class DirectRimeInteractionContractTest {
             assertFalse(withTimeout(5_000) { request.await() })
             assertTrue(native.actions.isEmpty())
         } finally { release.countDown(); pending?.cancelAndJoin(); blocker.join() }
+    }
+
+    @Test fun queuedStrokeRechecksEditorAndMaintenanceAtExecution() = runBlocking {
+        val context = strokeFixture()
+        val target = StrokeActionTarget(context, StrokeOperation.HORIZONTAL)
+        queuedChange(
+            { ReflectionHelpers.setField(backend, "maintenance", true) },
+            { backend.triggerStrokeActionIfCurrent(target) },
+        )
+        ReflectionHelpers.setField(backend, "maintenance", false)
+        queuedChange(
+            { backend.invalidateInputSession() },
+            { backend.triggerStrokeActionIfCurrent(target) },
+        )
+    }
+
+    @Test fun keyReleaseDoesNotInvalidateQueuedStrokeRootIdentity() = runBlocking {
+        val context = strokeFixture()
+        val candidateVersion = backend.candidateActionContext
+        backend.sendKey('x', 0u, 0, true, 0)
+        assertEquals(context, backend.inputPanelCached.stroke.context)
+        assertEquals(candidateVersion, backend.candidateActionContext)
+        assertTrue(backend.triggerStrokeActionIfCurrent(StrokeActionTarget(context, StrokeOperation.HORIZONTAL)))
+        assertEquals(listOf(16 to 0), native.actions)
     }
 
     @Test fun queuedSelectionChecksNativeRevisionEvenWhenTheCandidateVersionDidNotChange() {

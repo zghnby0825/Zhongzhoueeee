@@ -11,7 +11,6 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
-import android.graphics.drawable.StateListDrawable
 import android.graphics.drawable.shapes.OvalShape
 import android.graphics.drawable.ShapeDrawable
 import android.view.View
@@ -21,6 +20,9 @@ import android.widget.ImageView
 import androidx.annotation.ColorInt
 import androidx.annotation.DrawableRes
 import androidx.core.view.updateLayoutParams
+import org.fcitx.fcitx5.android.data.theme.ThemeSurface
+import org.fcitx.fcitx5.android.data.theme.surfaceDrawable
+import org.fcitx.fcitx5.android.data.theme.pressedSurface
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.theme.IconThemeManager
 import org.fcitx.fcitx5.android.data.theme.Theme
@@ -128,7 +130,10 @@ class ToolButton(context: Context) : CustomGestureView(context) {
         updateLayoutParams { width = px }
     }
 
-    constructor(context: Context, @DrawableRes icon: Int, theme: Theme) : this(context) {
+    private var barStyle = false
+
+    constructor(context: Context, @DrawableRes icon: Int, theme: Theme, barStyle: Boolean = false) : this(context) {
+        this.barStyle = barStyle
         this.theme = theme
         image.imageTintList = ColorStateList.valueOf(theme.altKeyTextColor)
         textView.setTextColor(theme.altKeyTextColor)
@@ -164,7 +169,7 @@ class ToolButton(context: Context) : CustomGestureView(context) {
             setIconFromDrawable(info.drawable, tintWithTheme = info.tintWithTheme)
             return true
         }
-        val text = IconThemeManager.resolveIcon(slot)
+        val text = IconThemeManager.resolveIconText(slot)
         if (!text.isNullOrEmpty()) {
             setText(text)
             return true
@@ -175,8 +180,7 @@ class ToolButton(context: Context) : CustomGestureView(context) {
 
     fun setIcon(@DrawableRes icon: Int) {
         usingCustomDrawable = false
-        textView.visibility = View.GONE
-        image.visibility = View.VISIBLE
+        setTextMode(false)
         image.imageTintList = currentIconColor()?.let { ColorStateList.valueOf(it) }
         image.imageResource = icon
     }
@@ -185,8 +189,7 @@ class ToolButton(context: Context) : CustomGestureView(context) {
         if (drawable != null) {
             usingCustomDrawable = true
             customDrawableTintWithTheme = tintWithTheme
-            textView.visibility = View.GONE
-            image.visibility = View.VISIBLE
+            setTextMode(false)
             image.imageDrawable = drawable.mutate()
             if (tintWithTheme) {
                 image.imageTintList = null
@@ -200,10 +203,16 @@ class ToolButton(context: Context) : CustomGestureView(context) {
 
     fun setText(text: String?) {
         if (!text.isNullOrEmpty()) {
-            image.visibility = View.GONE
-            textView.visibility = View.VISIBLE
+            setTextMode(true)
             textView.text = text
         }
+    }
+
+    private fun setTextMode(showText: Boolean) {
+        val wasText = textView.visibility == View.VISIBLE
+        textView.visibility = if (showText) View.VISIBLE else View.GONE
+        image.visibility = if (showText) View.GONE else View.VISIBLE
+        if (isActive && showText != wasText) applyBackground()
     }
 
     fun setPressHighlightColor(@ColorInt color: Int) {
@@ -211,10 +220,7 @@ class ToolButton(context: Context) : CustomGestureView(context) {
         applyBackground()
     }
 
-    /**
-     * Set the active state of this button.
-     * When active, the button icon color changes, background remains transparent.
-     */
+    /** Active icon buttons change tint. Active text buttons add a background indicator. */
     fun setActive(active: Boolean) {
         if (isActive == active || theme == null) return
         isActive = active
@@ -245,34 +251,33 @@ class ToolButton(context: Context) : CustomGestureView(context) {
         return if (isActive) theme.accentKeyBackgroundColor else theme.altKeyTextColor
     }
 
+    private fun activeTextBackground(theme: Theme, surface: Drawable?): Drawable {
+        val indicator = GradientDrawable().apply {
+            setColor(theme.accentKeyBackgroundColor and 0x00ffffff or (0x3f shl 24))
+            cornerRadius = dp(8).toFloat()
+        }
+        return if (surface == null) indicator else LayerDrawable(arrayOf(surface, indicator))
+    }
+
     private fun applyBackground() {
         val theme = theme ?: return
-        val isText = textView.visibility == View.VISIBLE
-        if (isText && isActive) {
-            val activeBg = GradientDrawable().apply {
-                setColor(theme.accentKeyBackgroundColor and 0x00ffffff or (0x3f shl 24))
-                cornerRadius = dp(8).toFloat()
+        val useNinePatch = !barStyle || (theme as? Theme.Custom)?.candidateBarUsesNinePatch != false
+        val normalSurface = theme.surfaceDrawable(ThemeSurface.TOOL, useNinePatch)
+        val pressed = theme.surfaceDrawable(ThemeSurface.TOOL_PRESSED, useNinePatch)
+        val activeText = isActive && textView.visibility == View.VISIBLE
+        val normal = if (activeText) activeTextBackground(theme, normalSurface) else normalSurface
+        background = when {
+            pressed != null -> {
+                val pressedBackground = if (activeText) activeTextBackground(theme, pressed) else pressed
+                pressedSurface(pressedBackground, normal)
             }
-            background = if (disableAnimation) {
-                val pressedOverlay = ShapeDrawable(OvalShape()).apply { paint.color = pressHighlightColor }
-                StateListDrawable().apply {
-                    addState(intArrayOf(android.R.attr.state_pressed), LayerDrawable(arrayOf(activeBg, pressedOverlay)))
-                    addState(intArrayOf(), activeBg)
-                }
-            } else {
-                RippleDrawable(ColorStateList.valueOf(pressHighlightColor), activeBg, null)
+            disableAnimation && normalSurface == null -> {
+                val highlight = ShapeDrawable(OvalShape()).apply { paint.color = pressHighlightColor }
+                val pressedBackground = if (normal == null) highlight else LayerDrawable(arrayOf(normal, highlight))
+                pressedSurface(pressedBackground, normal)
             }
-        } else {
-            background = if (disableAnimation) {
-                StateListDrawable().apply {
-                    addState(
-                        intArrayOf(android.R.attr.state_pressed),
-                        ShapeDrawable(OvalShape()).apply { paint.color = pressHighlightColor }
-                    )
-                }
-            } else {
-                borderlessRippleDrawable(pressHighlightColor, dp(20))
-            }
+            normal != null -> RippleDrawable(ColorStateList.valueOf(pressHighlightColor), normal, null)
+            else -> borderlessRippleDrawable(pressHighlightColor, dp(20))
         }
     }
 }

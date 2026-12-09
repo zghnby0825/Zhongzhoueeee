@@ -13,10 +13,13 @@ import androidx.core.text.buildSpannedString
 import androidx.core.text.color
 import androidx.core.text.inSpans
 import kotlin.math.roundToInt
+import org.fcitx.fcitx5.android.input.candidates.candidateSurface
 import org.fcitx.fcitx5.android.core.CandidateWord
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.input.candidates.CustomTypefaceSpan
 import org.fcitx.fcitx5.android.input.font.FontProviders
+import org.fcitx.fcitx5.android.input.font.FontFaceSpans
+import org.fcitx.fcitx5.android.input.font.FontRole
 import splitties.views.dsl.core.Ui
 import splitties.views.dsl.core.textView
 
@@ -40,6 +43,7 @@ class LabeledCandidateItemUi(
 
     override val root = textView {
         setupTextView(this)
+        FontFaceSpans.bind(this, FontRole.Candidate, typeface.style)
     }
 
     /**
@@ -53,9 +57,14 @@ class LabeledCandidateItemUi(
         if (generation == appliedFontGeneration) return
         appliedFontGeneration = generation
         setupTextView(root)
+        FontFaceSpans.bind(root, FontRole.Candidate, root.typeface.style)
         root.requestLayout()
         root.invalidate()
     }
+
+    private val surface = theme.candidateSurface(
+        highlightRadius, (theme as? Theme.Custom)?.floatingCandidatesUseNinePatch != false
+    )
 
     private val highlightDrawable = GradientDrawable().apply {
         setColor(theme.genericActiveBackgroundColor)
@@ -87,6 +96,7 @@ class LabeledCandidateItemUi(
                 }
             }
         }
-        root.background = if (active) highlightDrawable else null
+        root.background = surface ?: if (active) highlightDrawable else null
+        if (surface != null) root.isSelected = active
     }
 }

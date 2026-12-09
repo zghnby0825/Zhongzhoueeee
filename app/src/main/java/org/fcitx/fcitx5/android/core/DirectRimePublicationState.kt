@@ -73,6 +73,8 @@ internal class DirectRimePublicationState(
         // The unchanged first page can still hide a changed lazy tail. Preserve invalidation for
         // handled operations and composition changes independently of visible candidate equality.
         val invalidateCandidates = newSession || value.handled || optionsChanged ||
+            previous?.strokeSequence != value.strokeSequence || previous?.strokeEpoch != value.strokeEpoch ||
+            previous?.strokeAvailable != value.strokeAvailable || previous?.strokeTruncated != value.strokeTruncated ||
             previous?.preedit != value.preedit || previous?.cursorBytes != value.cursorBytes ||
             candidateEvent != candidateEventCached
         if (invalidateCandidates) candidateVersion++

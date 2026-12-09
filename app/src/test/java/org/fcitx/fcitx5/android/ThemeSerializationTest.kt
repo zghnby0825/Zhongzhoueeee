@@ -7,7 +7,11 @@ package org.fcitx.fcitx5.android
 import kotlinx.serialization.json.Json
 import org.fcitx.fcitx5.android.data.theme.CustomThemeSerializer
 import org.fcitx.fcitx5.android.data.theme.Theme
+import org.fcitx.fcitx5.android.data.theme.KeySurfaceImages
+import org.fcitx.fcitx5.android.data.theme.mapSurfacePaths
+import org.fcitx.fcitx5.android.data.theme.surfacePaths
 import org.fcitx.fcitx5.android.data.theme.ThemePreset
+import org.fcitx.fcitx5.android.data.theme.ThemeSurface
 import org.junit.Assert
 import org.junit.Test
 
@@ -28,6 +32,47 @@ class ThemeSerializationTest {
 
         Assert.assertEquals("Migration shouldn't happen", false, migrated)
         Assert.assertEquals("Versioning preserves the original structure", fakeCustomTheme, decoded)
+    }
+
+    @Test
+    fun candidateNinePatchSettingsRoundTripIndependently() {
+        val legacyTheme = ThemePreset.PixelLight.deriveCustomNoBackground("Sample").copy(
+            surfaceImages = mapOf(ThemeSurface.CANDIDATE to "candidate.9.png")
+        )
+        val legacyJson = legacyTheme.toJson()
+        Assert.assertFalse(legacyJson.contains("candidateBarUsesNinePatch"))
+        Assert.assertFalse(legacyJson.contains("floatingCandidatesUseNinePatch"))
+        val decoded = legacyJson.toCustomTheme().first
+        Assert.assertTrue(decoded.candidateBarUsesNinePatch)
+        Assert.assertTrue(decoded.floatingCandidatesUseNinePatch)
+
+        for (theme in listOf(
+            legacyTheme.copy(candidateBarUsesNinePatch = false),
+            legacyTheme.copy(floatingCandidatesUseNinePatch = false),
+            legacyTheme.copy(candidateBarUsesNinePatch = false, floatingCandidatesUseNinePatch = false),
+        )) {
+            Assert.assertEquals(theme, theme.toJson().toCustomTheme().first)
+        }
+    }
+
+    @Test
+    fun perKeyImagesRoundTripAndRewriteAsThemeAssets() {
+        val legacy = ThemePreset.PixelLight.deriveCustomNoBackground("Sample")
+        Assert.assertTrue(legacy.toJson().toCustomTheme().first.keySurfaceImages.isEmpty())
+        val theme = legacy.copy(
+            surfaceImages = mapOf(ThemeSurface.KEY to "default.9.png"),
+            keySurfaceImages = mapOf(
+                "text/1/1" to KeySurfaceImages(normal = "q.9.png", pressed = "q-down.9.png", preserveArt = true),
+                "number/1/1" to KeySurfaceImages(pressed = "number-down.png")
+            )
+        )
+        val portable = theme.mapSurfacePaths { "surfaces/$it" }
+        Assert.assertEquals(portable, portable.toJson().toCustomTheme().first)
+        Assert.assertEquals(
+            setOf("surfaces/default.9.png", "surfaces/q.9.png", "surfaces/q-down.9.png", "surfaces/number-down.png"),
+            portable.surfacePaths().toSet()
+        )
+        Assert.assertEquals(theme, portable.mapSurfacePaths { it.removePrefix("surfaces/") })
     }
 
     @Test
@@ -124,5 +169,90 @@ class ThemeSerializationTest {
         val (decoded, migrated) = current.toJson().toCustomTheme()
         Assert.assertEquals("Migration shouldn't happen", false, migrated)
         Assert.assertEquals("Round trip", current, decoded)
+    }
+
+    @Test
+    fun optionalKeyAltIconAndSpaceColorsRoundTrip() {
+        val themed = ThemePreset.PixelLight.deriveCustomNoBackground("Independent colors").copy(
+            keyAltTextColor = 0xff112233.toInt(),
+            keyIconColor = 0xff223344.toInt(),
+            altKeyIconColor = 0xff334455.toInt(),
+            accentKeyIconColor = 0xff445566.toInt(),
+            spaceKeyTextColor = 0xff556677.toInt(),
+            spaceKeyIconColor = 0xff667788.toInt(),
+        )
+        val (decoded, migrated) = themed.toJson().toCustomTheme()
+        Assert.assertEquals("Migration shouldn't happen", false, migrated)
+        Assert.assertEquals("Round trip", themed, decoded)
+        Assert.assertEquals(0xff112233.toInt(), decoded.resolvedKeyAltTextColor)
+        Assert.assertEquals(0xff223344.toInt(), decoded.resolvedKeyIconColor)
+        Assert.assertEquals(0xff334455.toInt(), decoded.resolvedAltKeyIconColor)
+        Assert.assertEquals(0xff445566.toInt(), decoded.resolvedAccentKeyIconColor)
+        Assert.assertEquals(0xff556677.toInt(), decoded.resolvedSpaceKeyTextColor)
+        Assert.assertEquals(0xff667788.toInt(), decoded.resolvedSpaceKeyIconColor)
+    }
+
+    @Test
+    fun missingOptionalKeyAndSpaceColorsFallbackConsistently() {
+        val baseJson = ThemePreset.PixelLight.deriveCustomNoBackground("Legacy colors").toJson()
+        val (decoded, migrated) = baseJson.toCustomTheme()
+        Assert.assertEquals(false, migrated)
+        Assert.assertNull(decoded.keyAltTextColor)
+        Assert.assertNull(decoded.keyIconColor)
+        Assert.assertNull(decoded.altKeyIconColor)
+        Assert.assertNull(decoded.accentKeyIconColor)
+        Assert.assertNull(decoded.spaceKeyTextColor)
+        Assert.assertNull(decoded.spaceKeyIconColor)
+        Assert.assertEquals(decoded.altKeyTextColor, decoded.resolvedKeyAltTextColor)
+        Assert.assertEquals(decoded.keyTextColor, decoded.resolvedKeyIconColor)
+        Assert.assertEquals(decoded.altKeyTextColor, decoded.resolvedAltKeyIconColor)
+        Assert.assertEquals(decoded.accentKeyTextColor, decoded.resolvedAccentKeyIconColor)
+        Assert.assertEquals(decoded.keyTextColor, decoded.resolvedSpaceKeyTextColor)
+        Assert.assertEquals(decoded.resolvedKeyIconColor, decoded.resolvedSpaceKeyIconColor)
+
+        val inheritedSpaceIcon = decoded.copy(keyIconColor = 0xff778899.toInt())
+        Assert.assertEquals(0xff778899.toInt(), inheritedSpaceIcon.resolvedSpaceKeyIconColor)
+    }
+
+    @Test
+    fun monetThemePropagatesOptionalKeyAndSpaceColorsToCustom() {
+        val monet = Theme.Monet(
+            name = "MonetSample",
+            isDark = false,
+            backgroundColor = 0xff101010.toInt(),
+            barColor = 0xff202020.toInt(),
+            keyboardColor = 0xff101010.toInt(),
+            keyBackgroundColor = 0xff303030.toInt(),
+            keyTextColor = 0xffaaaaaa.toInt(),
+            candidateTextColor = 0xffbbbbbb.toInt(),
+            candidateLabelColor = 0xffcccccc.toInt(),
+            candidateCommentColor = 0xffdddddd.toInt(),
+            altKeyBackgroundColor = 0xff404040.toInt(),
+            altKeyTextColor = 0xff505050.toInt(),
+            accentKeyBackgroundColor = 0xff606060.toInt(),
+            accentKeyTextColor = 0xff707070.toInt(),
+            keyPressHighlightColor = 0x22ffffff,
+            keyShadowColor = 0x00000000,
+            popupBackgroundColor = 0xff111111.toInt(),
+            popupTextColor = 0xffeeeeee.toInt(),
+            spaceBarColor = 0xff808080.toInt(),
+            dividerColor = 0xff909090.toInt(),
+            clipboardEntryColor = 0xffa0a0a0.toInt(),
+            genericActiveBackgroundColor = 0xffb0b0b0.toInt(),
+            genericActiveForegroundColor = 0xffc0c0c0.toInt(),
+            keyAltTextColor = 0xff010203.toInt(),
+            keyIconColor = 0xff020304.toInt(),
+            altKeyIconColor = 0xff030405.toInt(),
+            accentKeyIconColor = 0xff040506.toInt(),
+            spaceKeyTextColor = 0xff050607.toInt(),
+            spaceKeyIconColor = 0xff060708.toInt(),
+        )
+        val custom = monet.toCustom()
+        Assert.assertEquals(0xff010203.toInt(), custom.keyAltTextColor)
+        Assert.assertEquals(0xff020304.toInt(), custom.keyIconColor)
+        Assert.assertEquals(0xff030405.toInt(), custom.altKeyIconColor)
+        Assert.assertEquals(0xff040506.toInt(), custom.accentKeyIconColor)
+        Assert.assertEquals(0xff050607.toInt(), custom.spaceKeyTextColor)
+        Assert.assertEquals(0xff060708.toInt(), custom.spaceKeyIconColor)
     }
 }

@@ -33,12 +33,31 @@ class CandidateRenderingStateTest {
             assertFalse(text.isLayoutRequested)
             for (active in listOf(true, false, true)) {
                 ui.setActive(active)
-                assertEquals("Highlight must retain the displayed content", original.toString(), text.text.toString())
+                assertFalse("Color changes must not invalidate text metrics", text.isLayoutRequested)
+                assertFalse("Highlight background must not invalidate layout", ui.root.isLayoutRequested)
+                assertSame("Highlight must retain the displayed text and spans", original, text.text)
                 assertEquals(
                     if (active) ui.theme.genericActiveForegroundColor else ui.theme.candidateTextColor,
                     text.currentTextColor,
                 )
             }
+        }
+    }
+
+    @Test fun commentedHighlightRetainsMeasuredBoundsWithoutRelayout() = fixture { ui, text ->
+        ui.updateCandidate(CandidateWord("1", "body", "comment", true))
+        layout(ui)
+        val width = text.measuredWidth
+        val original = text.text
+        for (active in listOf(true, false, true)) {
+            ui.setActive(active)
+            assertSame(original, text.text)
+            assertFalse(text.isLayoutRequested)
+            assertFalse(ui.root.isLayoutRequested)
+            assertEquals(width, text.measuredWidth)
+            val expected = if (active) ui.theme.genericActiveForegroundColor else ui.theme.candidateCommentColor
+            assertEquals(expected, paintAt(text, 5).color)
+            assertEquals(Typeface.SERIF, paintAt(text, 5).typeface)
         }
     }
 

@@ -16,7 +16,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.core.CandidateAction
-import org.fcitx.fcitx5.android.core.CandidateActionContext
 import org.fcitx.fcitx5.android.core.CandidateTabActionTarget
 import org.fcitx.fcitx5.android.core.FcitxEvent
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
@@ -26,6 +25,7 @@ import org.fcitx.fcitx5.android.input.bar.ExpandButtonStateMachine.TransitionEve
 import org.fcitx.fcitx5.android.input.bar.ExpandButtonStateMachine.TransitionEvent.ExpandedCandidatesDetached
 import org.fcitx.fcitx5.android.input.bar.KawaiiBarComponent
 import org.fcitx.fcitx5.android.input.broadcast.InputBroadcastReceiver
+import org.fcitx.fcitx5.android.input.broadcast.PreeditEmptyStateComponent
 import org.fcitx.fcitx5.android.input.broadcast.ReturnKeyDrawableComponent
 import org.fcitx.fcitx5.android.input.candidates.CandidateViewHolder
 import org.fcitx.fcitx5.android.input.candidates.expanded.CandidateTabActionsAdapter
@@ -42,6 +42,8 @@ import org.fcitx.fcitx5.android.input.keyboard.CommonKeyActionListener
 import org.fcitx.fcitx5.android.input.keyboard.KeyAction
 import org.fcitx.fcitx5.android.input.keyboard.KeyActionListener
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardWindow
+import org.fcitx.fcitx5.android.input.keyboard.CandidateFilterMode
+import org.fcitx.fcitx5.android.input.keyboard.shouldShowStrokeFilter
 import org.fcitx.fcitx5.android.input.wm.InputWindow
 import org.fcitx.fcitx5.android.input.wm.InputWindowManager
 import org.mechdancer.dependency.manager.must
@@ -66,6 +68,16 @@ abstract class BaseExpandedCandidateWindow<T : BaseExpandedCandidateWindow<T>>(t
     protected val disableAnimation by AppPrefs.getInstance().advanced.disableAnimation
 
     private lateinit var candidateLayout: ExpandedCandidateLayout
+    private val sourceKeyboard: KeyboardWindow by manager.must()
+    private val preeditState: PreeditEmptyStateComponent by manager.must()
+    // Stroke listeners and deferred paging callbacks must stop as soon as this window detaches.
+    private var attached = false
+    private var panel = FcitxEvent.InputPanelEvent.Data()
+    private val sourceChanged: () -> Unit = { if (attached) updateTabs(panel.tabs) }
+    private fun keepsStrokePanel(): Boolean =
+        shouldShowStrokeFilter(
+            sourceKeyboard.candidateFilterSource.mode, panel.stroke, hasPreedit = !preeditState.isEmpty
+        )
 
     private val iconThemeListener = IconThemeManager.OnIconThemeChangeListener {
         returnKeyDrawable.onIconThemeChanged()
@@ -103,6 +115,8 @@ abstract class BaseExpandedCandidateWindow<T : BaseExpandedCandidateWindow<T>>(t
                 ExpandedCandidateLayout.Keyboard.UpBtnLabel -> prevPage()
                 ExpandedCandidateLayout.Keyboard.DownBtnLabel -> nextPage()
             }
+        } else if (it is KeyAction.StrokeFilter) {
+            service.postStrokeAction(it.target)
         } else {
             commonKeyActionListener.listener.onKeyAction(it, source)
         }
@@ -128,8 +142,21 @@ abstract class BaseExpandedCandidateWindow<T : BaseExpandedCandidateWindow<T>>(t
     }
 
     private fun updateTabs(newTabs: Array<CandidateAction>) {
-        val tabs = newTabs.takeWhile { !it.isSeparator }
-        val pinnedTabs = newTabs.drop(tabs.size + 1).filter { !it.isSeparator }
+        val strokes = keepsStrokePanel()
+        candidateLayout.strokeBar.visibility = if (strokes) View.VISIBLE else View.GONE
+        candidateLayout.strokeScroll.visibility = if (strokes) View.VISIBLE else View.GONE
+        candidateLayout.scrollableTabs.visibility = if (strokes) View.GONE else View.VISIBLE
+        candidateLayout.pinnedTabs.visibility = if (strokes) View.GONE else View.VISIBLE
+        if (strokes) {
+            candidateLayout.tabsContainer.visibility = View.VISIBLE
+            candidateLayout.strokeBar.bind(panel.stroke)
+            return
+        }
+        val visibleTabs = if (sourceKeyboard.candidateFilterSource.mode == CandidateFilterMode.STROKE) {
+            emptyArray()
+        } else newTabs
+        val tabs = visibleTabs.takeWhile { !it.isSeparator }
+        val pinnedTabs = visibleTabs.drop(tabs.size + 1).filter { !it.isSeparator }
         if (tabs.isEmpty() && pinnedTabs.isEmpty()) {
             candidateLayout.tabsContainer.visibility = View.GONE
         } else {
@@ -170,8 +197,8 @@ abstract class BaseExpandedCandidateWindow<T : BaseExpandedCandidateWindow<T>>(t
     abstract fun nextPage()
 
     override fun onAttached() {
+        if (attached) return
         attached = true
-        singleFirstSession = fcitx.runImmediately { inputSession }
         IconThemeManager.addOnChangedListener(iconThemeListener)
         bar.expandButtonStateMachine.push(ExpandedCandidatesAttached)
         candidateLayout.embeddedKeyboard.also {
@@ -179,29 +206,24 @@ abstract class BaseExpandedCandidateWindow<T : BaseExpandedCandidateWindow<T>>(t
             it.onReturnDrawableOverride(returnKeyDrawable.iconThemeDrawable)
             it.keyActionListener = keyActionListener
         }
-        updateTabs(fcitx.runImmediately { inputPanelCached.tabs })
-        candidateLayout.setSingleFirst(singleFirst)
-        candidateLayout.singleFirstKey.isEnabled = fcitx.runImmediately { supportsSingleFirst }
-        candidateLayout.singleFirstKey.setOnClickListener { toggleSingleFirst() }
+        panel = fcitx.runImmediately { inputPanelCached }
+        sourceKeyboard.addCandidateFilterSourceListener(sourceChanged)
+        candidateLayout.strokeActionListener = { service.postStrokeAction(it) }
+        updateTabs(panel.tabs)
         offsetJob = service.lifecycleScope.launch {
             // replay 会补发最近一次请求，所以面板构造时就能拿到当前窗口；
             // 后续请求由候选版本、取数起点或字体代次变化触发；
             // 完全相同的请求不会重复到达（见 refreshExpanded 的去重）。
             horizontalCandidate.expandedCandidateRefresh.collect { request ->
-                if (request.offset <= 0) {
-                    windowManager.attachWindow(KeyboardWindow)
-                } else {
-                    // refresh() 会同步触碰 adapter，不能在布局里调用（d1e5bafc 的约束），
-                    // 推到下一帧，且同一批里只保留最新请求。
-                    pendingOffsetRequest = request
-                    if (!offsetRefreshScheduled) {
-                        offsetRefreshScheduled = true
-                        candidateLayout.recyclerView.post(::drainPendingOffsetRefresh)
-                    }
+                // Defer the close decision too: candidate/offset publication can precede
+                // the matching stroke panel (notably the first gesture yielding zero matches).
+                pendingOffsetRequest = request
+                if (!offsetRefreshScheduled) {
+                    offsetRefreshScheduled = true
+                    candidateLayout.recyclerView.post(::drainPendingOffsetRefresh)
                 }
             }
         }
-        adapter.addOnPagesUpdatedListener(pagesUpdatedListener)
         candidatesSubmitJob = service.lifecycleScope.launch {
             candidatesPager.flow.collectLatest {
                 adapter.submitData(it)
@@ -213,7 +235,12 @@ abstract class BaseExpandedCandidateWindow<T : BaseExpandedCandidateWindow<T>>(t
         offsetRefreshScheduled = false
         val request = pendingOffsetRequest ?: return
         pendingOffsetRequest = null
-        runOffsetRefresh(request)
+        if (!attached) return
+        if (request.offset <= 0 && !keepsStrokePanel()) {
+            windowManager.attachWindow(KeyboardWindow)
+        } else {
+            runOffsetRefresh(request)
+        }
     }
 
     /**
@@ -295,91 +322,25 @@ abstract class BaseExpandedCandidateWindow<T : BaseExpandedCandidateWindow<T>>(t
     override fun onDetached() {
         if (!attached) return
         attached = false
-        // 回到主键盘后不应继续「单字优先」，否则剩余编码只能打出单字。
-        if (singleFirst) clearSingleFirstInEngine()
-        singleFirstJob?.cancel()
-        resetAfterRefresh = null
-        candidateLayout.singleFirstKey.setOnClickListener(null)
+        sourceKeyboard.removeCandidateFilterSourceListener(sourceChanged)
+        candidateLayout.strokeActionListener = null
         IconThemeManager.removeOnChangedListener(iconThemeListener)
         bar.expandButtonStateMachine.push(
             ExpandedCandidatesDetached,
             ExpandedCandidatesEmpty to (horizontalCandidate.adapter.total == adapter.offset)
         )
-        adapter.removeOnPagesUpdatedListener(pagesUpdatedListener)
         candidatesSubmitJob?.cancel()
         offsetJob?.cancel()
         // 面板重建时 replay 会补发最新请求，排队中的旧请求（对应旧面板）作废。
         pendingOffsetRequest = null
+        offsetRefreshScheduled = false
         candidateLayout.embeddedKeyboard.keyActionListener = null
     }
 
-    /**
-     * 「单字优先」只管当前这一次组字：引擎在组字结束时自行清除 `_single_first`，
-     * 这里的界面状态跟着复位，窗口重新打开时也与引擎一致。
-     */
-    private var singleFirst = false
-
-    private var attached = false
-    private var singleFirstSession = 0L
-    private var singleFirstJob: Job? = null
-
-    /** 只由这次选项操作产生的候选或更新的同会话候选消耗回顶请求。 */
-    private var resetAfterRefresh: CandidateActionContext? = null
-
-    /**
-     * 重排后的新候选是异步取回的，且重排前后很多候选「标签+正文」相同，DiffUtil 会把它们
-     * 当成同一项只挪动 ViewHolder，列表为了保住用户看着的那一项就停在中间或末尾。
-     * 所以必须等新数据真正提交到列表之后再回顶，提前回顶会被随后的移动带偏。
-     */
-    private val pagesUpdatedListener: () -> Unit = {
-        val expected = resetAfterRefresh
-        if (expected != null) {
-            candidateLayout.recyclerView.post {
-                val presented = adapter.snapshot().items.firstOrNull()?.selectionTarget?.context
-                if (attached && resetAfterRefresh == expected &&
-                    presented?.inputSession == expected.inputSession && presented.version >= expected.version) {
-                    resetAfterRefresh = null
-                    candidateLayout.resetPosition()
-                    refreshBoundCandidateIndexes()
-                }
-            }
-        }
-    }
-
-    /** 把引擎里的 `_single_first` 关掉。窗口实例每次打开都会重建，不能指望本地状态还在。 */
-    private fun clearSingleFirstInEngine() {
-        singleFirst = false
-        candidateLayout.setSingleFirst(false)
-        resetAfterRefresh = null
-        service.postSingleFirst(false, singleFirstSession)
-    }
-
-    private fun toggleSingleFirst() {
-        val next = !singleFirst
-        singleFirst = next
-        candidateLayout.setSingleFirst(next)
-        candidateLayout.singleFirstKey.isEnabled = false
-        // 入队必须在点击时同步完成；界面协程只等结果，关闭窗口时仍保留队列中的清理顺序。
-        val update = service.postSingleFirst(next, singleFirstSession)
-        singleFirstJob = service.lifecycleScope.launch {
-            val applied = update.await()
-            if (!attached) return@launch
-            if (applied == null) {
-                singleFirst = !next
-                resetAfterRefresh = null
-                candidateLayout.setSingleFirst(!next)
-            } else {
-                resetAfterRefresh = applied
-                // 新页可能先于操作结果到达；也检查当前已经展示的数据。
-                pagesUpdatedListener()
-            }
-            candidateLayout.singleFirstKey.isEnabled = fcitx.runImmediately { supportsSingleFirst }
-        }
-    }
-
     override fun onPreeditEmptyStateUpdate(empty: Boolean) {
+        if (!attached) return
+        updateTabs(panel.tabs)
         if (empty) {
-            if (singleFirst) clearSingleFirstInEngine()
             windowManager.attachWindow(KeyboardWindow)
         }
     }
@@ -390,7 +351,13 @@ abstract class BaseExpandedCandidateWindow<T : BaseExpandedCandidateWindow<T>>(t
     }
 
     override fun onInputPanelUpdate(data: FcitxEvent.InputPanelEvent.Data) {
+        val hadStroke = keepsStrokePanel()
+        panel = data
+        if (!attached) return
         updateTabs(data.tabs)
+        if (hadStroke && !keepsStrokePanel() && preeditState.isEmpty) {
+            windowManager.attachWindow(KeyboardWindow)
+        }
     }
 
 }

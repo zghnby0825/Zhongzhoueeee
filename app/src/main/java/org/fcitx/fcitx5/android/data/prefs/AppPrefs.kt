@@ -204,6 +204,14 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
         val inlineSuggestions = switch(R.string.inline_suggestions, "inline_suggestions", true)
         val toolbarNumRowOnPassword =
             switch(R.string.toolbar_num_row_on_password, "toolbar_num_row_on_password", true)
+        // 默认开启：普通输入框跨应用复用同一个 Rime 会话，保留方案和开关状态；
+        // 密码等敏感输入仍始终重建隔离会话。
+        val useSingleRimeSession = switch(
+            R.string.use_single_rime_session,
+            "use_single_rime_session",
+            true,
+            R.string.use_single_rime_session_summary
+        )
         // 默认关闭：密码框只把按键直录给编辑器，不进 Rime，因而无法切到中文等方案。
         // 开启后密码框的按键交给 Rime，但该输入框仍然不学习、不计统计、不开放语音输入。
         val allowImeInPasswordFields = switch(
@@ -232,6 +240,12 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
             R.string.swipe_symbol_behavior,
             "swipe_symbol_behavior",
             SwipeSymbolDirection.Auto
+        )
+        val strokeGestureEnabled = switch(
+            R.string.stroke_gesture_enabled,
+            "stroke_gesture_enabled",
+            false,
+            R.string.stroke_gesture_enabled_summary
         )
         val longPressDelay = int(
             R.string.keyboard_long_press_delay,

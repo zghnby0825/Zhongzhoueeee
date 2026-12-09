@@ -29,6 +29,37 @@ object LayoutJsonUtils {
 
     private const val TAG = "LayoutJsonUtils"
     const val LAYER_SUBMODE_PREFIX = "__layer__:"
+    const val CANDIDATE_FILTER_MODE_KEY = "candidate_filter_mode"
+
+    /**
+     * Read one owner's field only; missing/invalid values mean PINYIN. Runtime callers that
+     * need child-to-base inheritance must use [resolveCandidateFilterMode], not resolved rows.
+     */
+    fun readCandidateFilterMode(layoutElement: JsonElement?): CandidateFilterMode {
+        val meta = (layoutElement as? JsonObject)?.get("__meta__") as? JsonObject
+        return CandidateFilterMode.fromValue((meta?.get(CANDIDATE_FILTER_MODE_KEY) as? JsonPrimitive)?.contentOrNull)
+    }
+
+    /** Presence matters: explicit null/invalid values reset to pinyin instead of inheriting. */
+    fun hasCandidateFilterMode(layoutElement: JsonElement?): Boolean =
+        ((layoutElement as? JsonObject)?.get("__meta__") as? JsonObject)
+            ?.containsKey(CANDIDATE_FILTER_MODE_KEY) == true
+
+    /**
+     * Resolve the first existing sub-layout in the runtime's schema ID/name order, including
+     * metadata-only children. Missing child fields inherit the base; explicit null/unknown
+     * fields mean pinyin. Ordinary/split rows and aux_bar position never affect this choice.
+     * For a forced layer pass the base container and a singleton list of its storage label.
+     */
+    fun resolveCandidateFilterMode(
+        layoutElement: JsonElement?,
+        subModeCandidates: List<String> = emptyList()
+    ): CandidateFilterMode {
+        val obj = layoutElement as? JsonObject
+        val child = subModeCandidates.firstNotNullOfOrNull { key -> obj?.get(key) }
+        return if (hasCandidateFilterMode(child)) readCandidateFilterMode(child)
+        else readCandidateFilterMode(layoutElement)
+    }
 
     /**
      * 排列形态变体条目的保留前缀，形如 `"__variant__:split"`。
@@ -1566,14 +1597,19 @@ object LayoutJsonUtils {
         layoutHeightPercentOverrides: Map<String, Int> = emptyMap(),
         layoutHeightPercentOverridesLandscape: Map<String, Int> = emptyMap(),
         layoutAuxBarConfigs: Map<String, AuxBarConfig?> = emptyMap(),
-        layoutAuxBarKeys: Map<String, List<Map<String, Any?>>> = emptyMap()
+        layoutAuxBarKeys: Map<String, List<Map<String, Any?>>> = emptyMap(),
+        layoutCandidateFilterModes: Map<String, CandidateFilterMode> = emptyMap()
     ): JsonObject {
         fun buildMeta(overrideKey: String): JsonObject? {
             val portrait = layoutHeightPercentOverrides[overrideKey]?.takeIf { it in 10..90 }
             val landscape = layoutHeightPercentOverridesLandscape[overrideKey]?.takeIf { it in 10..90 }
             val auxBarConfig = layoutAuxBarConfigs[overrideKey]
-            if (portrait == null && landscape == null && auxBarConfig == null) return null
+            // Only the independent map represents field presence: an effective inherited
+            // value on AuxBarConfig must not become an accidental child override.
+            val filterMode = layoutCandidateFilterModes[overrideKey]
+            if (portrait == null && landscape == null && auxBarConfig == null && filterMode == null) return null
             val meta = mutableMapOf<String, JsonElement>()
+            filterMode?.let { meta[CANDIDATE_FILTER_MODE_KEY] = JsonPrimitive(it.value) }
             portrait?.let { meta["keyboard_height_percent"] = JsonPrimitive(it) }
             landscape?.let { meta["keyboard_height_percent_landscape"] = JsonPrimitive(it) }
             auxBarConfig?.let { config ->
@@ -1643,7 +1679,8 @@ object LayoutJsonUtils {
         // 认不出的键（结构畸形）按布局本体处理，至少不让内容消失。
         data class Bucket(
             val docked: MutableMap<String?, JsonArray> = mutableMapOf(),
-            val split: MutableMap<String?, JsonArray> = mutableMapOf()
+            val split: MutableMap<String?, JsonArray> = mutableMapOf(),
+            val metadataChildren: MutableSet<String> = mutableSetOf()
         )
 
         val buckets = LinkedHashMap<String, Bucket>()
@@ -1667,12 +1704,21 @@ object LayoutJsonUtils {
             if (!key.contains(':')) buckets.getOrPut(key) { Bucket() }
         }
 
+        // A mode-only child deliberately has no rows: runtime keeps its normal row fallback.
+        // Keep these owners rather than fabricating an empty (invalid) keyboard arrangement.
+        layoutCandidateFilterModes.keys.forEach { key ->
+            val identity = parseEntryKey(key) ?: return@forEach
+            if (identity.isSplit) return@forEach
+            val bucket = buckets.getOrPut(identity.layoutName) { Bucket() }
+            identity.subLayout?.let { bucket.metadataChildren.add(it) }
+        }
+
         val layoutMap = mutableMapOf<String, JsonElement>()
         buckets.forEach { (layoutName, bucket) ->
             val bodyMeta = buildMeta(layoutName)
             val bodyDocked = bucket.docked[null]
             val bodySplit = bucket.split[null]
-            val children = (bucket.docked.keys + bucket.split.keys)
+            val children = (bucket.docked.keys + bucket.split.keys + bucket.metadataChildren)
                 .filterNotNull()
                 .distinct()
                 .sorted()
@@ -1681,11 +1727,12 @@ object LayoutJsonUtils {
                 // 没有子布局、也没有分体排列：保持与加这个功能之前**完全一致**的形状
                 // （平铺数组，或带高度覆盖时的 `{__meta__, default}`）。绝大多数布局文件
                 // 都属于这一支，回归差异必须为零。
-                val rows = bodyDocked ?: return@forEach
+                val rows = bodyDocked
+                if (rows == null && bodyMeta == null) return@forEach
                 layoutMap[layoutName] = if (bodyMeta == null) {
-                    rows
+                    rows!!
                 } else {
-                    JsonObject(mapOf("__meta__" to bodyMeta, "default" to rows))
+                    JsonObject(mapOfNotNull("__meta__" to bodyMeta, rows?.let { "default" to it }))
                 }
                 return@forEach
             }

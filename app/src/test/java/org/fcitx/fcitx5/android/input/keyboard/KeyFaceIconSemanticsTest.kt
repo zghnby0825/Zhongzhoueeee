@@ -32,12 +32,14 @@ class KeyFaceIconSemanticsTest {
     }
 
     @Test fun alphabetPairKeepsTheFullLabelAndOriginalInput() {
-        val key = AlphabetKey("W", "\"", displayText = "w E")
-        assertEquals("keys.letter.w" to "keys.letter.e", key.effectiveLetterIconPair)
-        assertNull(key.effectiveIconSlot)
-        assertEquals("w E", (key.appearance as KeyDef.Appearance.AltText).displayText)
-        assertEquals(KeyAction.FcitxKeyAction("W"), key.behaviors.filterIsInstance<KeyDef.Behavior.Press>().single().action)
-        assertEquals(KeyAction.FcitxKeyAction("\""), key.behaviors.filterIsInstance<KeyDef.Behavior.Swipe>().single().action)
+        for (label in listOf("w E", "wE")) {
+            val key = AlphabetKey("W", "\"", displayText = label)
+            assertEquals(listOf("keys.letter.w", "keys.letter.e"), key.effectiveLetterIconSlots)
+            assertNull(key.effectiveIconSlot)
+            assertEquals(label, (key.appearance as KeyDef.Appearance.AltText).displayText)
+            assertEquals(KeyAction.FcitxKeyAction("W"), key.behaviors.filterIsInstance<KeyDef.Behavior.Press>().single().action)
+            assertEquals(KeyAction.FcitxKeyAction("\""), key.behaviors.filterIsInstance<KeyDef.Behavior.Swipe>().single().action)
+        }
     }
 
     @Test fun singleLettersRequireTheSameAsciiLetterAsTheInput() {
@@ -48,12 +50,12 @@ class KeyFaceIconSemanticsTest {
         assertNull(MacroKey(label = "W", tap = tap("E")).effectiveIconSlot)
     }
 
-    @Test fun onlyTwoSeparatedAsciiLettersQualifyInOrder() {
-        listOf("WE", "W/E", "W  E", "W\tE", "W\nE", " W E", "W E ", "W E R", "W 2", "W Ｅ", "E W").forEach { label ->
+    @Test fun sharedLetterLabelsRequireAsciiLettersAndAMatchingFirstLetter() {
+        listOf("W/E", "W  E", "W\tE", "W\nE", " W E", "W E ", "W 2", "W Ｅ", "E W", "WEABC").forEach { label ->
             val alphabet = AlphabetKey("W", "1", displayText = label)
             val macro = MacroKey(label = "W", displayText = label, tap = tap("W"))
             for (key in listOf(alphabet, macro)) {
-                assertNull(label, key.effectiveLetterIconPair)
+                assertNull(label, key.effectiveLetterIconSlots)
                 assertNull(label, key.effectiveIconSlot)
             }
         }
@@ -63,12 +65,28 @@ class KeyFaceIconSemanticsTest {
         val press = tap("x")
         val copy = MacroAction(listOf(MacroStep.Edit("copy")))
         val key = MacroKey(label = "X", displayText = "X C", tap = press, swipeUpLabel = "复制", swipeUp = copy)
-        val expected = "keys.letter.x" to "keys.letter.c"
-        assertEquals(expected, key.effectiveLetterIconPair)
+        val expected = listOf("keys.letter.x", "keys.letter.c")
+        assertEquals(expected, key.effectiveLetterIconSlots)
         assertNull(key.effectiveIconSlot)
         assertEquals(press, key.behaviors.filterIsInstance<KeyDef.Behavior.Press>().single().action)
         assertEquals(copy, key.behaviors.filterIsInstance<KeyDef.Behavior.Swipe>().single().upMacro)
-        assertEquals(expected, MacroKey(label = "X C", tap = press).effectiveLetterIconPair)
+        assertEquals(expected, MacroKey(label = "XC", tap = press).effectiveLetterIconSlots)
+    }
+
+    @Test fun nineKeyGroupsMatchTheDigitTapAndPreserveTheCaption() {
+        listOf("AbC", "D E F", "ghi", "jkl", "mno", "pqrs", "tuv", "W X YZ").forEachIndexed { index, label ->
+            val code = ('2' + index).toString()
+            val press = tap(code)
+            val key = MacroKey(label = code, displayText = label, tap = press)
+            val slots = label.replace(" ", "").lowercase().map { "keys.letter.$it" }
+            assertEquals(label, slots, key.effectiveLetterIconSlots)
+            assertEquals(label, (key.appearance as KeyDef.Appearance.AltText).displayText)
+            assertEquals(press, key.behaviors.filterIsInstance<KeyDef.Behavior.Press>().single().action)
+            assertNull(key.effectiveIconSlot)
+            assertNull(MacroKey(label = label, tap = tap("0")).effectiveLetterIconSlots)
+        }
+        assertNull(MacroKey(label = "DEF", tap = tap("2")).effectiveLetterIconSlots)
+        assertNull(MacroKey(label = "ABC", tap = tap("KP_2")).effectiveLetterIconSlots)
     }
 
     @Test fun shortcutTextAndroidAndMultistepMacrosAreNotLetterPairs() {
@@ -83,20 +101,22 @@ class KeyFaceIconSemanticsTest {
         ).forEach { steps ->
             val key = MacroKey(label = "X C", tap = MacroAction(steps))
             assertNull(steps.toString(), key.effectiveIconSlot)
-            assertNull(steps.toString(), key.effectiveLetterIconPair)
+            assertNull(steps.toString(), key.effectiveLetterIconSlots)
         }
     }
 
     @Test fun explicitSlotTakesPrecedenceEvenWhenTheThemeDoesNotHaveIt() {
-        val expected = "keys.letter.b" to "keys.letter.n"
-        val keys = listOf(AlphabetKey("B", "1", "B N"), MacroKey(label = "B N", tap = tap("B")))
-        keys.forEach { key ->
+        val keys = mapOf(
+            AlphabetKey("B", "1", "BN") to listOf("keys.letter.b", "keys.letter.n"),
+            MacroKey(label = "ABC", tap = tap("2")) to listOf("keys.letter.a", "keys.letter.b", "keys.letter.c")
+        )
+        keys.forEach { (key, expected) ->
             key.iconSlotOverride = "keys.custom.bn"
             assertEquals("keys.custom.bn", key.effectiveIconSlot)
-            assertNull(key.effectiveLetterIconPair)
+            assertNull(key.effectiveLetterIconSlots)
             key.iconSlotOverride = null
             assertNull(key.effectiveIconSlot)
-            assertEquals(expected, key.effectiveLetterIconPair)
+            assertEquals(expected, key.effectiveLetterIconSlots)
         }
     }
 }

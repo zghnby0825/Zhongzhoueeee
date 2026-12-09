@@ -1,10 +1,12 @@
 #pragma once
 #include <rime_api.h>
+#include "stroke-filter.h"
 #include <atomic>
 #include <array>
 #include <cstdint>
 #include <optional>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -22,6 +24,9 @@ struct Snapshot {
     int cursor = 0, page = 0, highlighted = -1;
     std::string commit, preedit, schema, schemaName, preview;
     std::vector<std::string> candidates, comments, tabs, labels;
+    std::string strokeSequence;
+    bool strokeAvailable = false, strokeTruncated = false;
+    int64_t strokeEpoch = 0;
     bool canReusePresentation(const Snapshot& previous) const;
     bool canCachePresentation() const;
 };
@@ -41,7 +46,8 @@ public:
                const std::string& version = "development", bool fullCheck = false,
                int minLogLevel = 2);
     void stop();
-    Snapshot begin(int64_t generation, const std::string& program, bool noLearning = false);
+    Snapshot begin(int64_t generation, const std::string& program, bool noLearning = false,
+                   bool reuseAcrossApps = false);
     Snapshot end(int64_t generation);
     Snapshot key(int64_t generation, int sym, int mask, bool release, bool statistics = false);
     // Candidate/tab indices belong to a particular snapshot, never a later composition.
@@ -90,6 +96,16 @@ private:
     Gate gate(int64_t generation) const;
     Snapshot snapshot(int64_t generation, bool handled = true, int64_t inputStatistics = -1);
     bool highlightLanded(size_t index, bool pageLocal);
+    void clearStroke(bool advanceEpoch = true);
+    void rebuildStrokeView();
+    void presentStroke(Snapshot& snapshot, int pageSize, const std::string& selectKeys);
+    std::optional<size_t> strokeTarget(int index, bool pageLocal);
+    bool strokeRootMatches() const;
+    bool verifyStrokeTarget(const StrokeCandidate& target);
+    bool selectStroke(int index, bool pageLocal);
+    void moveStrokePage(bool backward);
+    // True means the key belongs to the filtered view and must never reach Rime's raw menu.
+    bool strokeKey(int sym, int mask);
     void invalidateStatusCache();
     void readStatus(Snapshot& snapshot);
     int64_t captureInputStatistics(bool requested) const;
@@ -104,12 +120,27 @@ private:
     // app's editor) reverts the user's switch to the schema default.
     void applyInputTypePreference();
     void setOption(const std::string& option, bool value);
+    void loadSaveOptions();
     bool saveableOption(const std::string& option);
+    // A long-lived reused session keeps librime's shared user ConfigData alive, so closing
+    // the public handle does not serialize it. Flush through the public tree after writes.
+    bool flushUserConfig(RimeConfig& config);
+    void logSaveOptionFlushFailure(const char* stage);
+    // Notifications only enqueue option names. After the outer key/action, memory is
+    // compared with this cache so context-only resets are not persisted while Switcher's
+    // own save_options writes are still flushed.
+    void primeUserOptionCache();
+    void flushNotifiedSaveOptions();
+    void clearSaveOptionTracking();
     void rememberOption(const std::string& option, bool value);
     static void notification(void* context, RimeSessionId, const char* type, const char* value);
     RimeApi* api_;
     const std::thread::id owner_;
-    bool started_ = false, setup_ = false, active_ = false, sessionNoLearning_ = false;
+    bool started_ = false, setup_ = false, active_ = false;
+    // Current input-type learning policy; it may change within one editor generation.
+    bool sessionNoLearning_ = false;
+    // One-way privacy taint: once a live editor used no-learning, never reuse that runtime.
+    bool sessionHadNoLearning_ = false;
     enum class SyncResult { Idle, Waiting, Succeeded, Failed };
     std::atomic<SyncResult> syncResult_{SyncResult::Idle};
     std::atomic<bool> deployFailed_{false};
@@ -125,9 +156,27 @@ private:
     std::string shared_, user_, version_;
     int minLogLevel_ = 2;
     std::vector<Tab> tabs_;
+    static constexpr size_t strokeScanLimit = 2000;
+    StrokeDictionary strokeDictionary_;
+    std::string strokeSequence_, strokeSelectKeys_;
+    std::vector<StrokeCandidate> strokeView_;
+    bool strokeAvailable_ = false, strokeViewDirty_ = true, strokeTruncated_ = false;
+    int strokePage_ = 0, strokePageSize_ = 5, strokeHighlight_ = 0;
+    int64_t strokeEpoch_ = 0;
+    // Unfiltered presentation is the root identity; stroke operations do not replace it.
+    std::optional<Snapshot> strokeRoot_;
+    std::string strokeRootInput_;
+    size_t strokeRootCaret_ = 0;
+    // A key intercepted on press must not invoke a schema binding on its release either.
+    std::set<int> strokeSuppressedReleases_;
     std::optional<StatusCache> statusCache_;
     bool saveOptionsLoaded_ = false;
     std::set<std::string> saveOptions_;
+    std::mutex optionNotificationMutex_;
+    std::set<std::string> pendingOptionNotifications_;
+    bool userOptionCacheLoaded_ = false;
+    std::map<std::string, std::optional<bool>> userOptionCache_;
+    bool saveOptionFlushFailureLogged_ = false;
     // Preferences only: never retain composition, commits or a prior editor snapshot.
     std::map<std::string, std::string> inputTypePreferences_;
     std::array<int64_t, 16> timing_{};

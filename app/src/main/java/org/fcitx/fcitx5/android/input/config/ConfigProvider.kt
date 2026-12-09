@@ -10,6 +10,7 @@ import android.os.Looper
 import kotlinx.serialization.json.JsonObject
 import org.fcitx.fcitx5.android.FcitxApplication
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+import org.fcitx.fcitx5.android.input.font.FontSets
 import java.io.File
 
 typealias ConfigChangeListener = () -> Unit
@@ -56,6 +57,9 @@ object ConfigProviders {
 
     @Volatile
     private var fontWatcher: DirectoryObserverRegistry.Subscription? = null
+
+    @Volatile
+    private var themeFontsetName: String? = null
     
     @Volatile
     private var iconWatcher: DirectoryObserverRegistry.Subscription? = null
@@ -90,6 +94,34 @@ object ConfigProviders {
     private val buttonsLayoutListeners = linkedSetOf<() -> Unit>()
     private val iconChangeListeners = linkedSetOf<() -> Unit>()
 
+    /** Select the font file owned by the active theme, when that profile is installed. */
+    @Synchronized
+    fun setThemeFontsetName(name: String?) {
+        val normalized = name?.trim()?.takeIf(String::isNotEmpty)
+        if (themeFontsetName == normalized) return
+        themeFontsetName = normalized
+        restartWatching()
+        notifyListeners(fontsetListeners)
+    }
+
+    fun fontsetFile(): File? {
+        val app = if (provider === DefaultConfigProvider) {
+            runCatching { FcitxApplication.getInstance() }.getOrNull()
+        } else null
+        if (app?.isDirectBootMode == true) return provider.fontsetFile()
+        themeFontsetName
+            ?.let { name ->
+                if (app != null) runCatching { FontSets.configFile(app, name) }.getOrNull()
+                else UserConfigFiles.themeFontsetJson(name)
+            }
+            ?.takeIf { it.isFile }
+            ?.let { return it }
+        return if (app != null) FontSets.globalConfigFile(app) else provider.fontsetFile()
+    }
+
+    fun writeFontsetPathMap(pathMap: Map<String, List<String>>): Result<File> =
+        UserJsonConfigStore.writeFontsetPathMap(pathMap, fontsetFile())
+
     @Synchronized
     private fun notifyListeners(listeners: Set<() -> Unit>) {
         if (listeners.isEmpty()) return
@@ -117,6 +149,20 @@ object ConfigProviders {
     fun addFontsetListener(listener: () -> Unit) {
         fontsetListeners.add(listener)
         ensureWatching()
+    }
+
+    @Synchronized
+    fun removeFontsetListener(listener: () -> Unit) {
+        fontsetListeners.remove(listener)
+    }
+
+    /** Rebind the watched file and refresh readers after a global font-set change. */
+    @Synchronized
+    fun notifyFontsetChanged() {
+        // ensureWatching() only replaces the font watcher when the selected profile path
+        // changes. Restarting every config observer here needlessly closes unrelated watches.
+        ensureWatching()
+        notifyListeners(fontsetListeners)
     }
 
     @Synchronized
@@ -241,7 +287,7 @@ object ConfigProviders {
             watchedIconBaseDir = null
         }
 
-        val fontsetFile = provider.fontsetFile()
+        val fontsetFile = fontsetFile()
         val fontDir = fontsetFile?.parentFile
         if (hasFontsetListeners && fontDir != null) {
             val dirPath = fontDir.absolutePath
@@ -315,6 +361,6 @@ object ConfigProviders {
      */
     fun readFontsetPathMapSnapshot(): Result<UserJsonConfigStore.JsonSnapshot<Map<String, List<String>>>?> =
         runCatching { ensureWatching() }.mapCatching {
-            UserJsonConfigStore.readFontsetPathMapSnapshot().getOrThrow()
+            UserJsonConfigStore.readFontsetPathMapSnapshot(fontsetFile()).getOrThrow()
         }
 }

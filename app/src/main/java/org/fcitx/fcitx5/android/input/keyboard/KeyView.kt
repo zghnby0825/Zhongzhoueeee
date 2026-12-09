@@ -17,6 +17,10 @@ import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
+import org.fcitx.fcitx5.android.data.theme.ThemeSurface
+import org.fcitx.fcitx5.android.data.theme.keySurfaceImages
+import org.fcitx.fcitx5.android.data.theme.surfaceDrawable
+import org.fcitx.fcitx5.android.data.theme.pressedSurface
 import org.fcitx.fcitx5.android.data.theme.IconThemeManager
 import android.text.TextPaint
 import android.util.TypedValue
@@ -28,10 +32,12 @@ import androidx.annotation.ColorInt
 import androidx.annotation.DrawableRes
 import androidx.annotation.FloatRange
 import androidx.constraintlayout.widget.ConstraintLayout
+import androidx.core.graphics.Insets
 import androidx.core.view.updateLayoutParams
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
+import org.fcitx.fcitx5.android.data.theme.ThemeSurfaceImage
 import org.fcitx.fcitx5.android.data.theme.ThemePrefs.AltLabelSide
 import org.fcitx.fcitx5.android.data.theme.ThemePrefs.KeyRippleMode
 import org.fcitx.fcitx5.android.data.theme.ThemePrefs.PunctuationPosition
@@ -78,7 +84,7 @@ abstract class KeyView(
      * 切换时比对它，不一致就重建视图，否则键面会继续显示基础键的图标。
      */
     open val themedIconSlot: String? get() = null
-    open val themedLetterIconPair: Pair<String, String>? get() = null
+    open val themedLetterIconSlots: List<String>? get() = null
     open val canWidenIconSlot: Boolean get() = false
 
     val bordered: Boolean
@@ -90,6 +96,16 @@ abstract class KeyView(
     val vMargin: Int
     internal val keyFaceHorizontalInset: Int
         get() = if (!bordered && def.viewId == R.id.button_space) dp(10) else hMargin
+    internal val keyFaceLeftInset: Int
+        get() = if (themeKeyAddress?.let(theme::keySurfaceImages)?.joinLeft == true) 0 else keyFaceHorizontalInset
+    internal val keyFaceRightInset: Int
+        get() = if (themeKeyAddress?.let(theme::keySurfaceImages)?.joinRight == true) 0 else keyFaceHorizontalInset
+    internal val keyFaceVerticalInset: Int
+        get() = if (!bordered && def.viewId == R.id.button_space) spaceBarVerticalInset(bounds.height()) else vMargin
+
+    private fun spaceBarVerticalInset(height: Int): Int =
+        ((height - dp(26)) / 2).coerceIn(0, dp(16))
+
     private val hasKeyBorder: Boolean
         get() = (bordered && def.border != Border.Off) || def.border == Border.On
     protected val cornerLabelHorizontalSafeInset: Int
@@ -104,6 +120,41 @@ abstract class KeyView(
      * alpha 看起来不是 0，只有实际填进键底的那个颜色能回答「这枚键是否透明」。
      */
     private var waterRippleFillColor: Int? = null
+    internal var themeKeyAddress: String? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            applySurfaceBackground(height)
+        }
+    private var spaceDecoration: ImageView? = null
+    private val directionalHints = mutableListOf<AutoScaleTextView>()
+    private var cornerScale = 1f
+
+    internal fun visibleDirectionalHints(): Sequence<AutoScaleTextView> =
+        directionalHints.asSequence().filter {
+            it.visibility == View.VISIBLE && it.width > 0 && it.height > 0 && !it.text.isNullOrBlank()
+        }
+
+    internal val hasPatchHintArea: Boolean
+        get() = ThemeSurfaceImage.hasKeyLabelPadding(keySurfaceImage) ||
+            ThemeSurfaceImage.hasKeyLabelPadding(pressedKeySurfaceImage)
+
+    internal fun updateCornerScale(scale: Float) {
+        if (cornerScale == scale) return
+        cornerScale = scale
+        updateSurfaceRadii()
+        if (hasPatchHintArea && def.directionalSwipeLabels) requestLayout()
+    }
+
+    private fun updateSurfaceRadii() {
+        ThemeSurfaceImage.scaleKeyPatch(keySurfaceImage, cornerScale)
+        ThemeSurfaceImage.scaleKeyPatch(pressedKeySurfaceImage, cornerScale)
+        appearanceView.background?.scaleKeyRadius(cornerScale)
+        appearanceView.foreground?.scaleKeyRadius(cornerScale)
+    }
+
+    private var keySurfaceImage: Drawable? = null
+    private var pressedKeySurfaceImage: Drawable? = null
 
     init {
         val prefs = ThemeManager.prefs
@@ -201,10 +252,23 @@ abstract class KeyView(
             waterRippleFillColor = null
             setupPressHighlight()
         }
+        applySurfaceBackground(0)
         add(appearanceView, lParams(matchParent, matchParent))
     }
 
     private fun resolveColorOverride(staticColor: Int?, colorRef: String?, theme: Theme = this.theme): Int? {
+        if (def.viewId == R.id.button_backspace) {
+            if (colorRef == "theme:altKeyTextColor" && theme.backspaceKeyTextColor != null) return theme.resolvedBackspaceKeyTextColor
+            if (colorRef == "theme:altKeyIconColor" && theme.backspaceKeyIconColor != null) return theme.resolvedBackspaceKeyIconColor
+        }
+        if (colorRef == "theme:altKeyTextColor" &&
+            surfaceSlot().first == ThemeSurface.LETTER &&
+            keySurfaceImage != null
+        ) {
+            // 普通键使用普通贴图（如白底标点键）时，旧布局写的 theme:altKeyTextColor 实际意为普通键副字色，
+            // 避免在「浅色字母键 + 深色功能键」主题下把深底功能键的浅字画到浅色标点键上。
+            return theme.resolvedKeyAltTextColor
+        }
         return LayoutKeyColorResolver.resolve(context, theme, staticColor, colorRef)
     }
 
@@ -287,6 +351,144 @@ abstract class KeyView(
         if (previouslyOccluded != shouldOccludeWaterRipple()) {
             waterRippleOcclusionChangedListeners.toList().forEach { it() }
         }
+    }
+
+    private fun updateSpaceDecoration(drawable: Drawable?) {
+        if (drawable == null) {
+            spaceDecoration?.let { appearanceView.removeView(it) }
+            spaceDecoration = null
+            return
+        }
+        val decoration = spaceDecoration ?: ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_END
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            appearanceView.addView(this, 0, appearanceView.lParams(0, 0) {
+                rightToRight = parentId
+                bottomToBottom = parentId
+                rightMargin = hMargin + dp(5)
+                bottomMargin = vMargin + dp(5)
+                matchConstraintDefaultWidth = ConstraintLayout.LayoutParams.MATCH_CONSTRAINT_PERCENT
+                matchConstraintDefaultHeight = ConstraintLayout.LayoutParams.MATCH_CONSTRAINT_PERCENT
+                matchConstraintPercentWidth = 0.40f
+                matchConstraintPercentHeight = 0.72f
+            })
+        }.also { spaceDecoration = it }
+        decoration.setImageDrawable(drawable)
+    }
+
+    private fun surfaceSlot(): Pair<ThemeSurface, ThemeSurface> = when {
+        def.viewId == R.id.button_return || def.variant == Variant.Accent ->
+            ThemeSurface.ACTION to ThemeSurface.ACTION_PRESSED
+        def.viewId == R.id.button_space || def.viewId == R.id.button_layout_switch ||
+            def.variant == Variant.Alternative -> ThemeSurface.FUNCTION to ThemeSurface.FUNCTION_PRESSED
+        else -> ThemeSurface.LETTER to ThemeSurface.LETTER_PRESSED
+    }
+
+    private fun applySurfaceBackground(keyHeight: Int) {
+        if (def.transparentBackground || isStickyActiveAppearance) {
+            updateSpaceDecoration(null)
+            keySurfaceImage = null
+            pressedKeySurfaceImage = null
+            return
+        }
+        val (normalSlot, pressedSlot) = surfaceSlot()
+        val images = themeKeyAddress?.let(theme::keySurfaceImages)
+        val ownNormal = images?.normal?.let { ThemeSurfaceImage.drawable(it, preservePatchHeight = images.preserveArt) }
+        val ownPressed = images?.pressed?.let { ThemeSurfaceImage.drawable(it, preservePatchHeight = images.preserveArt) }
+        val specialNormal = when (def.viewId) {
+            R.id.button_space -> ThemeSurface.SPACE
+            R.id.button_backspace -> ThemeSurface.BACKSPACE
+            else -> null
+        }?.let { theme.surfaceDrawable(it) }
+        val specialPressed = when (def.viewId) {
+            R.id.button_space -> ThemeSurface.SPACE_PRESSED
+            R.id.button_backspace -> ThemeSurface.BACKSPACE_PRESSED
+            else -> null
+        }?.let { theme.surfaceDrawable(it) }
+        val normal = ownNormal ?: specialNormal ?: theme.surfaceDrawable(normalSlot) ?: theme.surfaceDrawable(ThemeSurface.KEY)
+        val pressed = ownPressed ?: if (ownNormal != null) null
+            else if (def.viewId == R.id.button_space && specialNormal != null) specialPressed
+            else specialPressed ?: theme.surfaceDrawable(pressedSlot) ?: theme.surfaceDrawable(ThemeSurface.KEY_PRESSED)
+        updateSpaceDecoration(
+            if (def.viewId == R.id.button_space && ownNormal == null && specialNormal == null)
+                theme.surfaceDrawable(ThemeSurface.SPACE_DECORATION)
+            else null
+        )
+        keySurfaceImage = normal
+        pressedKeySurfaceImage = pressed
+        updateSurfaceRadii()
+        if (normal == null && pressed == null) return
+
+        val h = keyFaceHorizontalInset
+        val v = if (!bordered && def.viewId == R.id.button_space) spaceBarVerticalInset(keyHeight) else vMargin
+        fun inset(image: Drawable) = InsetDrawable(image, keyFaceLeftInset, v, keyFaceRightInset, v)
+        if (normal != null) {
+            appearanceView.background = if (pressed == null) inset(normal) else pressedSurface(inset(pressed), inset(normal))
+            appearanceView.padding = 0
+            if (pressed == null) setupPressHighlight()
+            else appearanceView.foreground = null
+        } else if (pressed != null) {
+            appearanceView.foreground = pressedSurface(inset(pressed), appearanceView.foreground)
+        }
+    }
+
+    protected data class NinePatchHintArea(val bounds: Rect, val keyWidth: Int, val keyHeight: Int)
+
+    /** Bounds for swipe labels inside the image, relative to appearanceView. */
+    protected fun ninePatchHintArea(width: Int, height: Int): NinePatchHintArea? {
+        if (keySurfaceImage == null && pressedKeySurfaceImage == null) return null
+        if (width <= 0 || height <= 0) return null
+        val h = keyFaceHorizontalInset
+        val v = if (!bordered && def.viewId == R.id.button_space) spaceBarVerticalInset(height) else vMargin
+        val imageWidth = (width - keyFaceLeftInset - keyFaceRightInset).coerceAtLeast(1)
+        val imageHeight = (height - 2 * v).coerceAtLeast(1)
+        val normal = ThemeSurfaceImage.keyLabelPadding(keySurfaceImage, imageWidth, imageHeight)
+        val pressed = ThemeSurfaceImage.keyLabelPadding(pressedKeySurfaceImage, imageWidth, imageHeight)
+        val content = when {
+            normal == null -> pressed ?: return null
+            pressed == null -> normal
+            else -> Insets.max(normal, pressed)
+        }
+        val clearance = dp(1)
+        val bounds = Rect(
+            keyFaceLeftInset + content.left + clearance, v + content.top + clearance,
+            width - keyFaceRightInset - content.right - clearance, height - v - content.bottom - clearance
+        )
+        return NinePatchHintArea(bounds, width, height)
+    }
+
+    /** Keep the existing edge and corner anchors while fitting the hint into the keycap's content. */
+    protected fun fitNinePatchHint(label: AutoScaleTextView, area: NinePatchHintArea?, twoLabels: Boolean) {
+        if (def.directionalSwipeLabels && label !in directionalHints) directionalHints.add(label)
+        if (area == null) {
+            label.sharedHintSizePx = null
+            if (label.maxHeight != Int.MAX_VALUE) label.maxHeight = Int.MAX_VALUE
+            return
+        }
+        if (label.visibility != View.VISIBLE) return
+        val (bounds, keyWidth, keyHeight) = area
+        val params = label.layoutParams as ConstraintLayout.LayoutParams
+        val top = maxOf(bounds.top, params.topMargin)
+        val bottom = minOf(bounds.bottom, keyHeight - params.bottomMargin)
+        val laneHeight = when {
+            def.directionalSwipeLabels -> (bounds.height() / 3).coerceAtLeast(1)
+            twoLabels -> bounds.height() / 2
+            else -> bounds.height()
+        }
+        val height = minOf(bottom - top, laneHeight)
+        if (bounds.isEmpty || height <= 0) {
+            label.visibility = View.GONE
+            return
+        }
+        val left = maxOf(bounds.left, params.leftMargin + label.paddingLeft)
+        val right = minOf(bounds.right, keyWidth - params.rightMargin - label.paddingRight)
+        params.leftMargin = if (left < right) left else bounds.left
+        params.rightMargin = keyWidth - if (left < right) right else bounds.right
+        if (params.topToTop == params.parentId) params.topMargin = top
+        if (params.bottomToBottom == params.parentId) params.bottomMargin = keyHeight - bottom
+        label.setPadding(0, label.paddingTop, 0, label.paddingBottom)
+        label.maxHeight = height
+        label.layoutParams = params
     }
 
     private fun applyStandardBackground(theme: Theme) {
@@ -388,10 +590,13 @@ abstract class KeyView(
     internal fun setStickyActive(enabled: Boolean) {
         if (isStickyActiveAppearance == enabled) return
         val previouslyOccluded = shouldOccludeWaterRipple()
+        val hadSurfaceImage = keySurfaceImage != null || pressedKeySurfaceImage != null
         isStickyActiveAppearance = enabled
         stickySuppressesActivatedHighlight = enabled
         applyStickyAwareBackground()
         setupPressHighlight(pressHighlightMask)
+        applySurfaceBackground(height)
+        if (hadSurfaceImage || keySurfaceImage != null || pressedKeySurfaceImage != null) requestLayout()
         onStickyActiveAppearanceChanged(enabled)
         notifyWaterRippleOcclusionChanged(previouslyOccluded)
     }
@@ -523,6 +728,7 @@ abstract class KeyView(
             )
         }
         super.onLayout(changed, left, top, right, bottom)
+        updateSurfaceRadii()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -551,14 +757,14 @@ abstract class KeyView(
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        if (def.transparentBackground) return
         val specialKeyOvalShapeEnabled = ThemeManager.prefs.specialKeyOvalShape.getValue()
         when (def.viewId) {
             R.id.button_space -> {
                 if (bordered) return
                 val bkgRadius = dp(3f)
-                val minHeight = dp(26)
                 val hInset = keyFaceHorizontalInset
-                val vInset = if (h < minHeight) 0 else min((h - minHeight) / 2, dp(16))
+                val vInset = spaceBarVerticalInset(h)
                 val bkgColor = resolveBackgroundColor(theme, theme.spaceBarColor)
                 waterRippleFillColor = bkgColor
                 appearanceView.background = insetRadiusDrawable(hInset, vInset, bkgRadius, bkgColor)
@@ -586,6 +792,7 @@ abstract class KeyView(
                 }
             }
         }
+        if (usesSpecialBackground()) applySurfaceBackground(h)
     }
 
     /**
@@ -612,6 +819,7 @@ abstract class KeyView(
             setupPressHighlight()
         }
         if (isStickyActiveAppearance) applyStickyAwareBackground()
+        if (!usesSpecialBackground()) applySurfaceBackground(height)
 
         val w = appearanceView.width
         val h = appearanceView.height
@@ -653,15 +861,7 @@ class ToolbarTextKeyView(
         textDirection = View.TEXT_DIRECTION_FIRST_STRONG_LTR
         fontKey = "key_main_font"
         setTypeface(typeface, def.textStyle)
-        setTextColor(
-            resolveTextColor(
-                when (def.variant) {
-                    Variant.Normal -> theme.keyTextColor
-                    Variant.AltForeground, Variant.Alternative -> theme.altKeyTextColor
-                    Variant.Accent -> theme.accentKeyTextColor
-                }
-            )
-        )
+        setTextColor(resolveTextColor(theme.mainTextColorFor(def)))
     }
 
     init {
@@ -698,15 +898,7 @@ class ToolbarTextKeyView(
 
     override fun updateTheme(newTheme: Theme) {
         super.updateTheme(newTheme)
-        label.setTextColor(
-            resolveTextColor(
-                when (def.variant) {
-                    Variant.Normal -> newTheme.keyTextColor
-                    Variant.AltForeground, Variant.Alternative -> newTheme.altKeyTextColor
-                    Variant.Accent -> newTheme.accentKeyTextColor
-                }
-            )
-        )
+        label.setTextColor(resolveTextColor(newTheme.mainTextColorFor(def)))
     }
 }
 
@@ -718,6 +910,8 @@ open class TextKeyView(
     horizontalGapScale: Float = 1f
 ) :
     KeyView(ctx, theme, def, horizontalGapScale) {
+    internal open val iconLayer: KeyFaceIconLayer? get() = null
+
     /**
      * 构造期的外观定义，保留 [KeyDef.Appearance.Text] 静态类型。
      *
@@ -766,15 +960,7 @@ open class TextKeyView(
         // Set font key for batch setting in BaseKeyboard.reloadLayout()
         fontKey = "key_main_font"
         setTypeface(typeface, def.textStyle)
-        setTextColor(
-            resolveTextColor(
-                when (def.variant) {
-                    Variant.Normal -> theme.keyTextColor
-                    Variant.AltForeground, Variant.Alternative -> theme.altKeyTextColor
-                    Variant.Accent -> theme.accentKeyTextColor
-                }
-            )
-        )
+        setTextColor(resolveTextColor(theme.mainTextColorFor(def)))
     }
 
     init {
@@ -802,13 +988,12 @@ open class TextKeyView(
         mainText.requestLayout()
     }
 
-    private fun variantDefaultTextColor(theme: Theme): Int = resolveTextColor(
-        when (def.variant) {
-            Variant.Normal -> theme.keyTextColor
-            Variant.AltForeground, Variant.Alternative -> theme.altKeyTextColor
-            Variant.Accent -> theme.accentKeyTextColor
-        }
-    )
+    private fun variantDefaultTextColor(theme: Theme): Int =
+        resolveTextColor(theme.mainTextColorFor(def))
+
+    internal fun resolveKeyFaceIconColor(): Int =
+        if (isStickyActiveAppearance && isActivated) stickyActiveTextColor()
+        else resolveTextColor(theme.iconColorFor(def))
 
     /**
      * 同步主标签颜色。
@@ -855,12 +1040,12 @@ class AltTextKeyView(
      * 以前完全一致。
      */
     private val iconSlot: String? = null,
-    letterIconPair: Pair<String, String>? = null,
+    letterIconSlots: List<String>? = null,
     override val canWidenIconSlot: Boolean = true
 ) :
     TextKeyView(ctx, theme, def, horizontalGapScale), SwipeHintAwareKeyView {
     override val themedIconSlot: String? get() = iconSlot
-    override val themedLetterIconPair = letterIconPair
+    override val themedLetterIconSlots = letterIconSlots
     private enum class AltTextLayoutMode {
         TopRight,
         TopCenter,
@@ -901,6 +1086,7 @@ class AltTextKeyView(
         )
 
     private var lastLayoutMode: AltTextLayoutMode? = null
+    private var lastNinePatchHintArea: NinePatchHintArea? = null
 
     /**
      * 手势方向用的布局：与副标签是否显示无关。
@@ -925,7 +1111,7 @@ class AltTextKeyView(
         visibility = View.GONE
     }
 
-    private val iconLayer = if (iconSlot != null || letterIconPair != null) KeyFaceIconLayer(this, img) else null
+    internal override val iconLayer = if (iconSlot != null || letterIconSlots != null) KeyFaceIconLayer(this, img) else null
 
     val altText = view(::AutoScaleTextView) {
         isClickable = false
@@ -939,14 +1125,7 @@ class AltTextKeyView(
         setTypeface(typeface, Typeface.BOLD)
         text = def.altText
         textDirection = View.TEXT_DIRECTION_FIRST_STRONG_LTR
-        setTextColor(
-            resolveAltTextColor(
-                when (def.variant) {
-                    Variant.Normal, Variant.AltForeground, Variant.Alternative -> theme.altKeyTextColor
-                    Variant.Accent -> theme.accentKeyTextColor
-                }
-            )
-        )
+        setTextColor(resolveAltTextColor(theme.altTextColorFor(def)))
     }
 
     val altText1 = view(::AutoScaleTextView) {
@@ -960,14 +1139,7 @@ class AltTextKeyView(
         setTypeface(typeface, Typeface.BOLD)
         text = def.altText1 ?: ""
         textDirection = View.TEXT_DIRECTION_FIRST_STRONG_LTR
-        setTextColor(
-            resolveAltTextColor(
-                when (def.variant) {
-                    Variant.Normal, Variant.AltForeground, Variant.Alternative -> theme.altKeyTextColor
-                    Variant.Accent -> theme.accentKeyTextColor
-                }
-            )
-        )
+        setTextColor(resolveAltTextColor(theme.altTextColorFor(def)))
     }
 
     private fun applyCornerAltTextPadding(label: AutoScaleTextView) {
@@ -1322,7 +1494,7 @@ class AltTextKeyView(
                 val stackedMinHeight = mainHeight + labelHeight + dp(1)
                 return when {
                     contentHeight >= stackedMinHeight -> AltTextLayoutMode.DirectionalTopBottom
-                    contentHeight >= cornerMinHeight -> AltTextLayoutMode.DirectionalCorners
+                    contentHeight >= cornerMinHeight || hasPatchHintArea -> AltTextLayoutMode.DirectionalCorners
                     else -> AltTextLayoutMode.Hidden
                 }
             }
@@ -1331,13 +1503,13 @@ class AltTextKeyView(
             return if (hasUpLabel) {
                 when {
                     contentHeight >= stackedMinHeight -> AltTextLayoutMode.DirectionalUpTopCenter
-                    contentHeight >= cornerMinHeight -> AltTextLayoutMode.DirectionalUpTopRight
+                    contentHeight >= cornerMinHeight || hasPatchHintArea -> AltTextLayoutMode.DirectionalUpTopRight
                     else -> AltTextLayoutMode.Hidden
                 }
             } else {
                 when {
                     contentHeight >= stackedMinHeight -> AltTextLayoutMode.DirectionalDownBottom
-                    contentHeight >= cornerMinHeight -> AltTextLayoutMode.DirectionalDownBottomRight
+                    contentHeight >= cornerMinHeight || hasPatchHintArea -> AltTextLayoutMode.DirectionalDownBottomRight
                     else -> AltTextLayoutMode.Hidden
                 }
             }
@@ -1396,14 +1568,17 @@ class AltTextKeyView(
         if (ThemeManager.prefs.showKeyAltLabels.getValue()) resolveGestureLayoutMode(keyHeight)
         else AltTextLayoutMode.Hidden
 
-    private fun applyLayout(keyHeight: Int = appearanceView.height): Boolean {
+    private fun applyLayout(keyWidth: Int = appearanceView.width, keyHeight: Int = appearanceView.height): Boolean {
         val gestureMode = resolveGestureLayoutMode(keyHeight)
         val mode = if (ThemeManager.prefs.showKeyAltLabels.getValue()) gestureMode
         else AltTextLayoutMode.Hidden
+        val hintArea = ninePatchHintArea(keyWidth, keyHeight)
         val moveMainText = ThemeManager.prefs.moveMainTextForAltLabel.getValue()
         if (mode == lastLayoutMode && gestureMode == lastGestureLayoutMode &&
-            moveMainText == lastMoveMainTextForAltLabel
+            moveMainText == lastMoveMainTextForAltLabel && hintArea == lastNinePatchHintArea
         ) return false
+        val updateHintArea = hintArea != null || lastNinePatchHintArea != null
+        lastNinePatchHintArea = hintArea
         lastLayoutMode = mode
         lastGestureLayoutMode = gestureMode
         lastMoveMainTextForAltLabel = moveMainText
@@ -1438,6 +1613,11 @@ class AltTextKeyView(
             AltTextLayoutMode.DirectionalCornersLeft ->
                 applyDirectionalCornersAltTextPosition(atLeft = true)
             AltTextLayoutMode.Hidden -> applyNoAltTextPosition()
+        }
+        if (updateHintArea) {
+            val twoLabels = altText.visibility == View.VISIBLE && altText1.visibility == View.VISIBLE
+            fitNinePatchHint(altText, hintArea, twoLabels)
+            fitNinePatchHint(altText1, hintArea, twoLabels)
         }
         applyIconLayerPosition(mode)
         return true
@@ -1496,27 +1676,13 @@ class AltTextKeyView(
 
     override fun onAppearanceMeasured(width: Int, height: Int): Boolean {
         val iconChanged = iconLayer?.measure(width, height) == true
-        return applyLayout(height) || iconChanged
+        return applyLayout(width, height) || iconChanged
     }
 
     override fun updateTheme(newTheme: Theme) {
         super.updateTheme(newTheme)
-        altText.setTextColor(
-            resolveAltTextColor(
-                when (def.variant) {
-                    Variant.Normal, Variant.AltForeground, Variant.Alternative -> newTheme.altKeyTextColor
-                    Variant.Accent -> newTheme.accentKeyTextColor
-                }
-            )
-        )
-        altText1.setTextColor(
-            resolveAltTextColor(
-                when (def.variant) {
-                    Variant.Normal, Variant.AltForeground, Variant.Alternative -> newTheme.altKeyTextColor
-                    Variant.Accent -> newTheme.accentKeyTextColor
-                }
-            )
-        )
+        altText.setTextColor(resolveAltTextColor(newTheme.altTextColorFor(def)))
+        altText1.setTextColor(resolveAltTextColor(newTheme.altTextColorFor(def)))
         iconLayer?.refresh(force = false)
         lastLayoutMode = null
         lastGestureLayoutMode = null
@@ -1576,6 +1742,7 @@ class ImageAltTextKeyView(
 
     private var currentMainTextScale = 1f
     private var lastLayoutMode: AltTextLayoutMode? = null
+    private var lastNinePatchHintArea: NinePatchHintArea? = null
 
     /**
      * 手势方向用的布局：与副标签是否显示无关。
@@ -1598,15 +1765,7 @@ class ImageAltTextKeyView(
     }
 
     val img = imageView { configure(theme, def.src, def.variant) }.apply {
-        imageTintList = ColorStateList.valueOf(
-            resolveTextColor(
-                when (def.variant) {
-                    Variant.Normal -> theme.keyTextColor
-                    Variant.AltForeground, Variant.Alternative -> theme.altKeyTextColor
-                    Variant.Accent -> theme.accentKeyTextColor
-                }
-            )
-        )
+        imageTintList = ColorStateList.valueOf(resolveTextColor(theme.iconColorFor(def)))
     }
 
     val altText = view(::AutoScaleTextView) {
@@ -1620,14 +1779,7 @@ class ImageAltTextKeyView(
         setTypeface(typeface, Typeface.BOLD)
         text = def.altText
         textDirection = View.TEXT_DIRECTION_FIRST_STRONG_LTR
-        setTextColor(
-            resolveAltTextColor(
-                when (def.variant) {
-                    Variant.Normal, Variant.AltForeground, Variant.Alternative -> theme.altKeyTextColor
-                    Variant.Accent -> theme.accentKeyTextColor
-                }
-            )
-        )
+        setTextColor(resolveAltTextColor(theme.altTextColorFor(def)))
     }
 
     val altText1 = view(::AutoScaleTextView) {
@@ -1641,14 +1793,7 @@ class ImageAltTextKeyView(
         setTypeface(typeface, Typeface.BOLD)
         text = def.altText1 ?: ""
         textDirection = View.TEXT_DIRECTION_FIRST_STRONG_LTR
-        setTextColor(
-            resolveAltTextColor(
-                when (def.variant) {
-                    Variant.Normal, Variant.AltForeground, Variant.Alternative -> theme.altKeyTextColor
-                    Variant.Accent -> theme.accentKeyTextColor
-                }
-            )
-        )
+        setTextColor(resolveAltTextColor(theme.altTextColorFor(def)))
     }
 
     private fun applyCornerAltTextPadding(label: AutoScaleTextView) {
@@ -1698,15 +1843,7 @@ class ImageAltTextKeyView(
     private fun applyIconTint(currentTheme: Theme) {
         val shouldTint = iconThemeTintWithTheme != false
         if (shouldTint) {
-            img.imageTintList = ColorStateList.valueOf(
-                resolveTextColor(
-                    when (def.variant) {
-                        Variant.Normal -> currentTheme.keyTextColor
-                        Variant.AltForeground, Variant.Alternative -> currentTheme.altKeyTextColor
-                        Variant.Accent -> currentTheme.accentKeyTextColor
-                    }
-                )
-            )
+            img.imageTintList = ColorStateList.valueOf(resolveTextColor(currentTheme.iconColorFor(def)))
         } else {
             img.imageTintList = null
             img.drawable?.setTintList(null)
@@ -2027,7 +2164,7 @@ class ImageAltTextKeyView(
                 val stackedMinHeight = mainHeight + labelHeight + dp(1)
                 return when {
                     contentHeight >= stackedMinHeight -> AltTextLayoutMode.DirectionalTopBottom
-                    contentHeight >= cornerMinHeight -> AltTextLayoutMode.DirectionalCorners
+                    contentHeight >= cornerMinHeight || hasPatchHintArea -> AltTextLayoutMode.DirectionalCorners
                     else -> AltTextLayoutMode.Hidden
                 }
             }
@@ -2036,13 +2173,13 @@ class ImageAltTextKeyView(
             return if (hasUpLabel) {
                 when {
                     contentHeight >= stackedMinHeight -> AltTextLayoutMode.DirectionalUpTopCenter
-                    contentHeight >= cornerMinHeight -> AltTextLayoutMode.DirectionalUpTopRight
+                    contentHeight >= cornerMinHeight || hasPatchHintArea -> AltTextLayoutMode.DirectionalUpTopRight
                     else -> AltTextLayoutMode.Hidden
                 }
             } else {
                 when {
                     contentHeight >= stackedMinHeight -> AltTextLayoutMode.DirectionalDownBottom
-                    contentHeight >= cornerMinHeight -> AltTextLayoutMode.DirectionalDownBottomRight
+                    contentHeight >= cornerMinHeight || hasPatchHintArea -> AltTextLayoutMode.DirectionalDownBottomRight
                     else -> AltTextLayoutMode.Hidden
                 }
             }
@@ -2123,11 +2260,16 @@ class ImageAltTextKeyView(
         if (ThemeManager.prefs.showKeyAltLabels.getValue()) resolveGestureLayoutMode(keyHeight)
         else AltTextLayoutMode.Hidden
 
-    private fun applyLayout(keyHeight: Int = appearanceView.height): Boolean {
+    private fun applyLayout(keyWidth: Int = appearanceView.width, keyHeight: Int = appearanceView.height): Boolean {
         val gestureMode = resolveGestureLayoutMode(keyHeight)
         val mode = if (ThemeManager.prefs.showKeyAltLabels.getValue()) gestureMode
         else AltTextLayoutMode.Hidden
-        if (mode == lastLayoutMode && gestureMode == lastGestureLayoutMode) return false
+        val hintArea = ninePatchHintArea(keyWidth, keyHeight)
+        if (mode == lastLayoutMode && gestureMode == lastGestureLayoutMode && hintArea == lastNinePatchHintArea) {
+            return false
+        }
+        val updateHintArea = hintArea != null || lastNinePatchHintArea != null
+        lastNinePatchHintArea = hintArea
         lastLayoutMode = mode
         lastGestureLayoutMode = gestureMode
         val keepDirectionalLabel = when (mode) {
@@ -2161,6 +2303,11 @@ class ImageAltTextKeyView(
             AltTextLayoutMode.DirectionalCornersLeft ->
                 applyDirectionalCornersAltTextPosition(atLeft = true)
             AltTextLayoutMode.Hidden -> applyNoAltTextPosition()
+        }
+        if (updateHintArea) {
+            val twoLabels = altText.visibility == View.VISIBLE && altText1.visibility == View.VISIBLE
+            fitNinePatchHint(altText, hintArea, twoLabels)
+            fitNinePatchHint(altText1, hintArea, twoLabels)
         }
         return true
     }
@@ -2205,27 +2352,13 @@ class ImageAltTextKeyView(
         applyLayout()
     }
 
-    override fun onAppearanceMeasured(width: Int, height: Int): Boolean = applyLayout(height)
+    override fun onAppearanceMeasured(width: Int, height: Int): Boolean = applyLayout(width, height)
 
     override fun updateTheme(newTheme: Theme) {
         super.updateTheme(newTheme)
         applyIconTint(newTheme)
-        altText.setTextColor(
-            resolveAltTextColor(
-                when (def.variant) {
-                    Variant.Normal, Variant.AltForeground, Variant.Alternative -> newTheme.altKeyTextColor
-                    Variant.Accent -> newTheme.accentKeyTextColor
-                }
-            )
-        )
-        altText1.setTextColor(
-            resolveAltTextColor(
-                when (def.variant) {
-                    Variant.Normal, Variant.AltForeground, Variant.Alternative -> newTheme.altKeyTextColor
-                    Variant.Accent -> newTheme.accentKeyTextColor
-                }
-            )
-        )
+        altText.setTextColor(resolveAltTextColor(newTheme.altTextColorFor(def)))
+        altText1.setTextColor(resolveAltTextColor(newTheme.altTextColorFor(def)))
         reapplyIconThemeOverride()
         lastLayoutMode = null
         lastGestureLayoutMode = null
@@ -2253,15 +2386,7 @@ class ImageKeyView(
     private var asciiMode = false
     override val themedIconSlot: String? get() = iconSlot
     val img = imageView { configure(theme, def.src, def.variant) }.apply {
-        imageTintList = ColorStateList.valueOf(
-            resolveTextColor(
-                when (def.variant) {
-                    Variant.Normal -> theme.keyTextColor
-                    Variant.AltForeground, Variant.Alternative -> theme.altKeyTextColor
-                    Variant.Accent -> theme.accentKeyTextColor
-                }
-            )
-        )
+        imageTintList = ColorStateList.valueOf(resolveTextColor(theme.iconColorFor(def)))
     }
 
     init {
@@ -2303,15 +2428,7 @@ class ImageKeyView(
     private fun applyIconTint(currentTheme: Theme) {
         val shouldTint = iconThemeTintWithTheme != false
         if (shouldTint) {
-            img.imageTintList = ColorStateList.valueOf(
-                resolveTextColor(
-                    when (def.variant) {
-                        Variant.Normal -> currentTheme.keyTextColor
-                        Variant.AltForeground, Variant.Alternative -> currentTheme.altKeyTextColor
-                        Variant.Accent -> currentTheme.accentKeyTextColor
-                    }
-                )
-            )
+            img.imageTintList = ColorStateList.valueOf(resolveTextColor(currentTheme.iconColorFor(def)))
         } else {
             img.imageTintList = null
             img.drawable?.setTintList(null)
@@ -2328,13 +2445,7 @@ class ImageKeyView(
 private fun ImageView.configure(theme: Theme, @DrawableRes src: Int, variant: Variant) = apply {
     isClickable = false
     isFocusable = false
-    imageTintList = ColorStateList.valueOf(
-        when (variant) {
-            Variant.Normal -> theme.keyTextColor
-            Variant.AltForeground, Variant.Alternative -> theme.altKeyTextColor
-            Variant.Accent -> theme.accentKeyTextColor
-        }
-    )
+    imageTintList = ColorStateList.valueOf(theme.iconColorFor(variant))
     imageResource = src
 }
 
@@ -2352,15 +2463,7 @@ class ImageTextKeyView(
     override val themedIconSlot: String? get() = iconSlot
     val img = imageView {
         configure(theme, def.src, def.variant)
-        imageTintList = ColorStateList.valueOf(
-            resolveTextColor(
-                when (def.variant) {
-                    Variant.Normal -> theme.keyTextColor
-                    Variant.AltForeground, Variant.Alternative -> theme.altKeyTextColor
-                    Variant.Accent -> theme.accentKeyTextColor
-                }
-            )
-        )
+        imageTintList = ColorStateList.valueOf(resolveTextColor(theme.iconColorFor(def)))
     }
 
     init {
@@ -2398,15 +2501,7 @@ class ImageTextKeyView(
     private fun applyIconTint(currentTheme: Theme) {
         val shouldTint = iconThemeTintWithTheme != false
         if (shouldTint) {
-            img.imageTintList = ColorStateList.valueOf(
-                resolveTextColor(
-                    when (def.variant) {
-                        Variant.Normal -> currentTheme.keyTextColor
-                        Variant.AltForeground, Variant.Alternative -> currentTheme.altKeyTextColor
-                        Variant.Accent -> currentTheme.accentKeyTextColor
-                    }
-                )
-            )
+            img.imageTintList = ColorStateList.valueOf(resolveTextColor(currentTheme.iconColorFor(def)))
         } else {
             img.imageTintList = null
             img.drawable?.setTintList(null)
@@ -2443,4 +2538,38 @@ class ImageTextKeyView(
         applyIconTint(newTheme)
         reapplyIconThemeOverride()
     }
+}
+
+private fun Theme.mainTextColorFor(def: KeyDef.Appearance): Int =
+    if (def.viewId == R.id.button_space) resolvedSpaceKeyTextColor
+    else if (def.viewId == R.id.button_backspace) resolvedBackspaceKeyTextColor
+    else mainTextColorFor(def.variant)
+
+private fun Theme.mainTextColorFor(variant: Variant): Int = when (variant) {
+    Variant.Normal -> keyTextColor
+    Variant.AltForeground -> resolvedKeyAltTextColor
+    Variant.Alternative -> altKeyTextColor
+    Variant.Accent -> accentKeyTextColor
+}
+
+private fun Theme.altTextColorFor(def: KeyDef.Appearance): Int =
+    if (def.viewId == R.id.button_space) spaceKeyTextColor ?: resolvedKeyAltTextColor
+    else if (def.viewId == R.id.button_backspace) resolvedBackspaceKeyTextColor
+    else altTextColorFor(def.variant)
+
+private fun Theme.altTextColorFor(variant: Variant): Int = when (variant) {
+    Variant.Normal, Variant.AltForeground -> resolvedKeyAltTextColor
+    Variant.Alternative -> altKeyTextColor
+    Variant.Accent -> accentKeyTextColor
+}
+
+private fun Theme.iconColorFor(def: KeyDef.Appearance): Int =
+    if (def.viewId == R.id.button_space) resolvedSpaceKeyIconColor
+    else if (def.viewId == R.id.button_backspace) resolvedBackspaceKeyIconColor
+    else iconColorFor(def.variant)
+
+private fun Theme.iconColorFor(variant: Variant): Int = when (variant) {
+    Variant.Normal, Variant.AltForeground -> resolvedKeyIconColor
+    Variant.Alternative -> resolvedAltKeyIconColor
+    Variant.Accent -> resolvedAccentKeyIconColor
 }

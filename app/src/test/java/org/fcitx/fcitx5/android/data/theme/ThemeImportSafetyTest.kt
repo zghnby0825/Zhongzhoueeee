@@ -90,7 +90,7 @@ class ThemeImportSafetyTest {
                 if (!metadataFirst) metadata()
             }
         }.toByteArray()
-        for ((payload, directories) in listOf(16 * 1024 * 1024 + 1 to 1, 0 to 257)) {
+        for ((payload, directories) in listOf(16 * 1024 * 1024 + 1 to 1, 0 to 513)) {
             // Metadata decoding returns at JSON; only entries it actually traverses consume its budget.
             assertTrue(ThemeFilesManager.decodeTheme(archive(payload, directories, metadataFirst = false).inputStream()).isFailure)
             // Full import must also enforce the budget after valid metadata and image entries.
@@ -127,5 +127,21 @@ class ThemeImportSafetyTest {
         assertTrue(File(imported.backgroundImage!!.srcFilePath).isFile)
         assertEquals(imported, ThemeFilesManager.listThemes().first { it.name == "safe-import" })
         ThemeFilesManager.deleteThemeFiles(imported)
+    }
+
+    @Test fun batchImportFromBoundedBytesUsesReservedNamesInsteadOfReplacingEarlierThemes() {
+        val theme = ThemePreset.PixelLight.deriveCustomBackground("batch-duplicate", "source.png", "cropped.png")
+        val archive = zip(theme)
+
+        val first = ThemeFilesManager.importTheme(archive, reservedNames = emptySet()).getOrThrow().second
+        val second = ThemeFilesManager.importTheme(archive, reservedNames = setOf(first.name)).getOrThrow().second
+
+        assertEquals("batch-duplicate", first.name)
+        assertEquals("batch-duplicate (imported)", second.name)
+        assertNotEquals(first.name, second.name)
+        assertTrue(File(first.backgroundImage!!.srcFilePath).isFile)
+        assertTrue(File(second.backgroundImage!!.srcFilePath).isFile)
+        ThemeFilesManager.deleteThemeFiles(second)
+        ThemeFilesManager.deleteThemeFiles(first)
     }
 }

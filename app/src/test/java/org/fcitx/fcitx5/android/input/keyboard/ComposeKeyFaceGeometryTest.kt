@@ -95,14 +95,14 @@ class ComposeKeyFaceGeometryTest {
         }
     }
 
-    @Test fun immediateAndDeferredPairReplacementsKeepTheActualEdgeKeyFaces() {
+    @Test fun immediateAndDeferredLetterGroupReplacementsKeepTheActualEdgeKeyFaces() {
         val context = RuntimeEnvironment.getApplication()
         SplitKeyboardStateManager.init(context)
         val expand = AppPrefs.getInstance().keyboard.expandKeypressArea
         val previous = expand.getValue()
         val layout = Json.parseToJsonElement("""{"default":[[
           {"type":"AlphabetKey","main":"W","alt":"1","weight":0.2,"displayText":"W E",
-           "composeOverride":{"type":"AlphabetKey","main":"W","alt":"1","displayText":"W R"}},
+           "composeOverride":{"type":"AlphabetKey","main":"W","alt":"1","displayText":"WRE"}},
           {"type":"AlphabetKey","main":"B","alt":"2","weight":0.2,"displayText":"B N",
            "composeOverride":{"type":"AlphabetKey","main":"B","alt":"2","displayText":"B M"}}
         ]]}""").jsonObject
@@ -130,7 +130,10 @@ class ComposeKeyFaceGeometryTest {
                     ReflectionHelpers.callInstanceMethod<Unit>(keyboard, "flushDeferredComposeRecreations")
                     val replaced = keys()
                     assertNotSame(original.last(), replaced.last())
-                    assertEquals(listOf("keys.letter.r", "keys.letter.m"), replaced.map { it.themedLetterIconPair?.second })
+                    assertEquals(
+                        listOf(listOf("keys.letter.w", "keys.letter.r", "keys.letter.e"), listOf("keys.letter.b", "keys.letter.m")),
+                        replaced.map { it.themedLetterIconSlots }
+                    )
                     assertEquals(widths, faceWidths(replaced))
                     keyboard.onCompositionStateChanged(false)
                     assertEquals(widths, faceWidths(keys()))

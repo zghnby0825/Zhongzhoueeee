@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="text_keyboard_layout_candidate_filter_mode">候选筛选方式</string>
+    <string name="text_keyboard_layout_candidate_filter_pinyin">拼音</string>
+    <string name="text_keyboard_layout_candidate_filter_stroke">笔画</string>
+    <string name="text_keyboard_layout_candidate_filter_stroke_count">笔画固定显示横、竖、撇、点、折五类；保留原拼音显示数量。</string>
+</resources>

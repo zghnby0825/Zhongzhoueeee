@@ -47,7 +47,7 @@ class KeyFaceIconRenderingTest {
         IconThemeManager.resolveKeyFaceIcon(slot, null, size, available, ink, wide)
 
     private fun pair(available: Int, size: Int = 32) =
-        IconThemeManager.resolveKeyFaceIcon(null, left to right, size, available, ink, false)
+        IconThemeManager.resolveKeyFaceIcon(null, listOf(left, right), size, available, ink, false)
 
     private fun KeyFaceIconInfo.drawn(): Bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888).also {
         if (tintWithTheme) drawable.setTint(ink)
@@ -163,12 +163,36 @@ class KeyFaceIconRenderingTest {
         assertNull(pair(17))
     }
 
+    @Test fun narrowNineKeyGroupsScaleTogetherAndKeepEveryLetterInOrder() {
+        val slots = "wxyz".map { "keys.letter.$it" }
+        val colors = listOf("#f06080", "#f0a050", "#50a060", "#a080f0")
+        val icons = slots.zip(colors).associate { (slot, color) ->
+            slot to svg("0 0 32 32", rect(0, 32, 32) + rect(0, 8, 32, color))
+        }
+        withIcons(icons) {
+            for (letters in listOf(slots.take(3), slots)) {
+                val fullSize = requireNotNull(IconThemeManager.resolveKeyFaceIcon(null, letters, 32, 160, ink, false))
+                assertEquals(letters.size * 32 to 32, fullSize.widthPx to fullSize.heightPx)
+                val width = letters.size * 16
+                val compact = requireNotNull(IconThemeManager.resolveKeyFaceIcon(null, letters, 32, width, ink, false))
+                assertEquals(width to 16, compact.widthPx to compact.heightPx)
+                val bitmap = compact.drawn()
+                for (index in letters.indices) {
+                    assertEquals(Color.parseColor(colors[index]), bitmap.getPixel(index * 16 + 1, 15))
+                    assertEquals(ink, bitmap.getPixel(index * 16 + 15, 15))
+                }
+            }
+            IconThemeManager.activeTheme = IconThemeManager.activeTheme.copy(icons = icons - slots.last())
+            assertNull(IconThemeManager.resolveKeyFaceIcon(null, slots, 32, 64, ink, false))
+        }
+    }
+
     @Test fun pairRequiresBothValidLettersFromTheCurrentlySelectedTheme() {
         val filled = svg("0 0 32 32", rect(0, 32, 32))
         withIcons(mapOf(left to filled, right to filled)) {
             assertNotNull(pair(64))
             assertNull(pair(63))
-            assertNull(IconThemeManager.resolveKeyFaceIcon(custom, left to right, 32, 64, ink, true))
+            assertNull(IconThemeManager.resolveKeyFaceIcon(custom, listOf(left, right), 32, 64, ink, true))
             for (invalid in listOf(null, "☆", "<svg><", svg("0 0 32 32", ""))) {
                 val icons = if (invalid == null) mapOf(left to filled) else mapOf(left to filled, right to invalid)
                 IconThemeManager.activeTheme = IconThemeManager.activeTheme.copy(icons = icons)

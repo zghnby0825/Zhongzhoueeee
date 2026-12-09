@@ -9,7 +9,7 @@ import kotlinx.serialization.SerialName
 
 /**
  * An icon theme defines custom icons for keyboard keys and toolbar buttons.
- * Each slot maps to an icon value: inline SVG string, emoji/text, or empty (fallback to built-in).
+ * Each slot maps to an icon value: inline SVG/PNG, drawable XML, file reference, emoji/text, or empty (fallback to built-in).
  */
 @Serializable
 data class IconTheme(
@@ -22,9 +22,34 @@ data class IconTheme(
     @SerialName("thumbnail_svg")
     val thumbnailSvg: String? = null,
     @SerialName("icons")
-    val icons: Map<String, String> = emptyMap()
+    val icons: Map<String, String> = emptyMap(),
+    @SerialName("toolbar_icon_scale")
+    val toolbarIconScale: Float = 1f,
+    @SerialName("key_icon_scale")
+    val keyIconScale: Float = 1f,
+    @SerialName("space_icon_scale")
+    val spaceIconScale: Float? = null,
+    @SerialName("disabled_categories")
+    val disabledCategories: Set<String> = emptySet(),
 ) {
+    fun isCategoryEnabled(category: String): Boolean = category !in disabledCategories
+
+    fun resolveEnabledIcon(slot: String): String? =
+        icons[slot]?.takeIf { isCategoryEnabled(categoryForSlot(slot)) && it.isNotEmpty() }
+
     companion object {
+        const val CATEGORY_FUNCTION_KEYS = "function_keys"
+        const val CATEGORY_TOOLBAR = "toolbar"
+        const val CATEGORY_SYSTEM = "system"
+        const val CATEGORY_LETTERS = "letters"
+
+        fun categoryForSlot(slot: String): String = when {
+            slot.startsWith("keys.letter.") -> CATEGORY_LETTERS
+            slot.startsWith("toolbar.") -> CATEGORY_TOOLBAR
+            slot.startsWith("system.") -> CATEGORY_SYSTEM
+            else -> CATEGORY_FUNCTION_KEYS
+        }
+
         /**
          * Create a default icon theme with all slots empty (fallback to built-in drawables).
          */
@@ -42,7 +67,7 @@ data class IconTheme(
 
         /**
          * Slots for keyboard keys.
-         * These keys only support inline SVG as custom icon (no emoji/text).
+         * These keys support graphics (including inline SVG/PNG), not emoji/text.
          */
         val KEY_SLOTS = listOf(
             "keys.capslock.none",
@@ -82,7 +107,7 @@ data class IconTheme(
             "keys.home",
             "keys.end",
             // 文本编辑栏（TextEditingWindow）底行按键：与主键盘一样是带图标的键，
-            // 槽位同样只接受内联 SVG。归在按键分组里，避免再新增一整节文案与翻译。
+            // 槽位同样接受图形资源，不接受文字或表情。归在按键分组里，避免再新增一整节文案与翻译。
             "text_editor.select_all",
             "text_editor.select",
             "text_editor.select_locked",
@@ -132,7 +157,7 @@ data class IconTheme(
 
         /**
          * Slots for toolbar (Kawaii Bar / Status Area) buttons.
-         * These support emoji/text and inline SVG.
+         * These support emoji/text and graphics, including inline SVG/PNG.
          */
         val TOOLBAR_SLOTS = listOf(
             "toolbar.undo",
@@ -174,7 +199,7 @@ data class IconTheme(
 
         /**
          * Slots for system buttons (status area, hide keyboard, voice input).
-         * These support emoji/text and inline SVG.
+         * These support emoji/text and graphics, including inline SVG/PNG.
          */
         val SYSTEM_SLOTS = listOf(
             "system.toolbar_toggle",
@@ -191,7 +216,7 @@ data class IconTheme(
             "system.clipboard_search"
         )
 
-        /** Check if a slot is for keyboard keys (SVG only, no emoji/text). */
+        /** Check if a slot is for keyboard keys (graphics only, no emoji/text). */
         fun isKeySlot(slot: String): Boolean = slot.startsWith("keys.")
 
         /**

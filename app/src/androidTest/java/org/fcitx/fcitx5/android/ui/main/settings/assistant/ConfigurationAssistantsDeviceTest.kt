@@ -13,10 +13,14 @@ import android.view.ContextThemeWrapper
 import android.os.SystemClock
 import android.os.ParcelFileDescriptor
 import java.io.FileInputStream
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewConfiguration
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -24,6 +28,7 @@ import androidx.core.widget.NestedScrollView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.android.material.appbar.AppBarLayout
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.tabs.TabLayout
 import com.google.android.material.textfield.TextInputEditText
@@ -280,6 +285,28 @@ class ConfigurationAssistantsDeviceTest {
 
     private fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(
         instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+
+    private fun swipe(startX: Int, startY: Int, endX: Int, endY: Int) {
+        val downTime = SystemClock.uptimeMillis()
+        fun send(action: Int, x: Float, y: Float) {
+            val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try { instrumentation.sendPointerSync(event) }
+            finally { event.recycle() }
+        }
+        send(MotionEvent.ACTION_DOWN, startX.toFloat(), startY.toFloat())
+        // Deliver the full distance even if a frame takes longer than expected on the emulator.
+        val steps = 12
+        for (step in 1..steps) {
+            SystemClock.sleep(24)
+            val fraction = step.toFloat() / steps
+            send(MotionEvent.ACTION_MOVE, startX + (endX - startX) * fraction, startY + (endY - startY) * fraction)
+        }
+        // Settle at the endpoint before release so the assertions measure a drag without a fling.
+        SystemClock.sleep(80)
+        send(MotionEvent.ACTION_MOVE, endX.toFloat(), endY.toFloat())
+        send(MotionEvent.ACTION_UP, endX.toFloat(), endY.toFloat())
+    }
 
     private fun awaitDraw(view: View) {
         val drawn = CountDownLatch(1)
@@ -684,6 +711,111 @@ class ConfigurationAssistantsDeviceTest {
                 page?.let { opened -> main { if (!opened.isFinishing && !opened.isDestroyed) opened.finish() } }
                 instrumentation.waitForIdleSync()
                 if (file.exists()) assertTrue("Only the isolated reopen fixture may be deleted", file.delete())
+            } finally { restoreConnection() }
+        }
+    }
+
+    @Test fun rimeConversationCanStopPartwayAcrossAProposalDiff() {
+        val restoreConnection = isolateAssistantConnection()
+        var page: RimeAssistantActivity? = null
+        try {
+            val request = "请检查当前配置的标点设置，并说明建议修改哪些项目。"
+            val reply = "我会先核对当前配置，再列出建议修改和差异。"
+            AssistantHistory(context, "rime").append(request, reply)
+            val opened = instrumentation.startActivitySync(Intent(context, RimeAssistantActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)) as RimeAssistantActivity
+            page = opened
+            await("The Rime assistant did not open") {
+                main { opened.hasWindowFocus() && field<AssistantPanel?>(opened, "panel") != null }
+            }
+            val panel = main { requireNotNull(field<AssistantPanel?>(opened, "panel")) }
+            val viewport = opened.findViewById<NestedScrollView>(R.id.assistant_conversation_scroll)
+            val header = opened.findViewById<AppBarLayout>(R.id.assistant_app_bar)
+            val messages = main { views(panel).filterIsInstance<TextView>() }
+            val bubble = messages.single { it.text.toString() == request }
+            val answer = messages.single { it.text.toString() == reply }
+            await("The saved conversation did not finish layout") { main { bubble.width > 0 && answer.width > 0 } }
+            main {
+                val bubbleBounds = screenRect(bubble)
+                val answerBounds = screenRect(answer)
+                assertEquals(answerBounds.right, bubbleBounds.right)
+                assertTrue("The user bubble must be inset from the start of the reply", bubbleBounds.left > answerBounds.left)
+                viewport.scrollTo(0, viewport.scrollY + bubbleBounds.top - screenRect(viewport).top - viewport.height / 4)
+                assertTrue(actuallyVisible(bubble) && actuallyVisible(answer))
+            }
+            saveScreenEvidence("rime-chat-device-" + UUID.randomUUID(), "outgoing-message")
+
+            val explanation = "Review these settings before applying the changes.\n\n".repeat(12)
+            val source = buildString {
+                appendLine("--- assistant-scroll.yaml")
+                appendLine("+++ assistant-scroll.yaml")
+                appendLine("@@ -1,96 +1,96 @@")
+                repeat(96) { appendLine("+setting_$it: \"${"wide diff line ".repeat(7)}\"") }
+            }.trimEnd()
+            showOfflineProposal(panel, AssistantSnapshot("scroll-fixture", "fixture-source", buildJsonObject {}),
+                AssistantProposal(explanation, source) { error("The scrolling fixture must not be applied") })
+            val diff = main { views(panel).filterIsInstance<TextView>().single { it.text.toString() == source } }
+            val horizontal = diff.parent as HorizontalScrollView
+            val proposal = field<LinearLayout>(panel, "proposalView")
+            val summary = main { proposal.getChildAt(0) }
+            await("The proposal did not finish its initial scroll") {
+                main { diff.height > viewport.height && viewport.scrollY == proposal.top }
+            }
+            fun mixedContentPosition(): Int = main {
+                val top = screenRect(diff).top - screenRect(viewport).top
+                assertTrue("The explanation and diff must both be visible at scrollY=${viewport.scrollY}",
+                    top in 1 until viewport.height && actuallyVisible(summary) && actuallyVisible(diff))
+                top
+            }
+            fun visibleDiff(): Rect = main { Rect().also { assertTrue(horizontal.getGlobalVisibleRect(it)) } }
+            fun drag(upward: Boolean) {
+                val area = main { screenRect(viewport) }
+                val x = area.centerX()
+                val y = visibleDiff().centerY()
+                val distance = main { header.totalScrollRange } + ViewConfiguration.get(context).scaledTouchSlop + area.height() / 10
+                swipe(x, y, x, if (upward) y - distance else y + distance)
+            }
+            main {
+                viewport.scrollTo(0, viewport.scrollY + screenRect(diff).top - screenRect(viewport).top - viewport.height / 2)
+            }
+            val initialPosition = mixedContentPosition()
+            val beforeTap = main { viewport.scrollY }
+            val touch = visibleDiff()
+            shell("input tap ${touch.centerX()} ${touch.centerY()}")
+            instrumentation.waitForIdleSync()
+            main {
+                assertTrue("Tapping the diff must still focus its selectable text", diff.hasFocus())
+                assertEquals("Focusing a partly visible diff must preserve the vertical position", beforeTap, viewport.scrollY)
+            }
+
+            drag(upward = true)
+            await("The conversation drag did not collapse its title") {
+                main { header.top == -header.totalScrollRange }
+            }
+            val upwardPosition = mixedContentPosition()
+            assertTrue("The diff did not move up with the drag", upwardPosition < initialPosition)
+            drag(upward = false)
+            await("The reverse drag did not reveal the title") { main { header.top == 0 } }
+            assertTrue("The diff did not move down with the reverse drag", mixedContentPosition() > upwardPosition)
+
+            val wide = visibleDiff()
+            val beforeHorizontal = main { viewport.scrollY }
+            swipe(wide.right - wide.width() / 4, wide.centerY(), wide.left + wide.width() / 4, wide.centerY())
+            await("The long diff line did not scroll horizontally") { main { horizontal.scrollX > 0 } }
+            main {
+                assertEquals("Horizontal movement must preserve the conversation position", beforeHorizontal, viewport.scrollY)
+                horizontal.scrollTo(0, 0)
+            }
+            shell("input swipe ${wide.centerX()} ${wide.centerY()} ${wide.centerX()} ${wide.centerY()} 800")
+            await("A long press did not select diff text for copying") { main { diff.hasSelection() } }
+            mixedContentPosition()
+        } finally {
+            try {
+                page?.let { opened ->
+                    main { if (!opened.isFinishing && !opened.isDestroyed) opened.finish() }
+                    instrumentation.waitForIdleSync()
+                }
             } finally { restoreConnection() }
         }
     }

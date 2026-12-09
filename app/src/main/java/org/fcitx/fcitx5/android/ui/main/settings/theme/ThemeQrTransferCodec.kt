@@ -11,6 +11,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.fcitx.fcitx5.android.data.theme.CustomThemeSerializer
 import org.fcitx.fcitx5.android.data.theme.Theme
+import org.fcitx.fcitx5.android.data.theme.surfacePaths
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.share.LayoutQrTransferCodec
 
 object ThemeQrTransferCodec {
@@ -49,6 +50,7 @@ object ThemeQrTransferCodec {
         val payload = json.decodeFromString(ThemeSharePayload.serializer(), raw)
         check(payload.schema == THEME_SCHEMA) { "Unsupported theme share payload schema" }
         val (theme, migrated) = Json.decodeFromString(CustomThemeSerializer.WithMigrationStatus, payload.theme)
+        require(!theme.surfacePaths().any()) { "Theme images must be imported from ZIP" }
         return DecodedTheme(theme, migrated)
     }
 

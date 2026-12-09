@@ -140,7 +140,7 @@ class InputView(
     service: FcitxInputMethodService,
     fcitx: FcitxConnection,
     theme: Theme
-) : BaseInputView(service, fcitx, theme) {
+) : BaseInputView(service, fcitx, theme), org.fcitx.fcitx5.android.input.keyboard.StrokeAuxBarHost {
 
     private val keyBorder by ThemeManager.prefs.keyBorder
 
@@ -1728,6 +1728,19 @@ class InputView(
     private val oneHandGapRefreshIntervalMs = 80L
     private val oneHandTouchSlop by lazy { ViewConfiguration.get(context).scaledTouchSlop }
 
+    internal val keyboardCornerScale: Float
+        get() {
+            val metrics = resources.displayMetrics
+            val portraitWidth = minOf(metrics.widthPixels, metrics.heightPixels).coerceAtLeast(1)
+            val portraitHeight = maxOf(metrics.widthPixels, metrics.heightPixels) *
+                keyboardHeightPercent.getValue() / 100f
+            val width = windowManager.view.measuredWidth
+            val height = windowManager.view.measuredHeight
+            if (width <= 0 || height <= 0 || (!isLayoutLandscape && !isEffectiveFloating && !isOneHanded)) return 1f
+            return minOf(1f, width.toFloat() / portraitWidth, height / portraitHeight.coerceAtLeast(1f))
+                .coerceAtLeast(0.01f)
+        }
+
     private val floatingCornerRadiusPx: Int
         get() = dp(10)
 
@@ -1743,11 +1756,11 @@ class InputView(
      * 编码区的反向圆角孤零零地悬在卡片圆角之外。
      */
     private val cardTopCornerRadiusPx: Float
-        get() = if (isEffectiveFloating) {
+        get() = (if (isEffectiveFloating) {
             maxOf(floatingCornerRadiusPx.toFloat(), toolbarCornerRadiusPx)
         } else {
             toolbarCornerRadiusPx
-        }
+        }) * keyboardCornerScale
 
     private val keyboardOutlineProvider = object : ViewOutlineProvider() {
         override fun getOutline(view: View, outline: Outline) {
@@ -1760,7 +1773,7 @@ class InputView(
                 return
             }
             val topRadius = cardTopCornerRadiusPx
-            val bottomRadius = if (isEffectiveFloating) floatingCornerRadiusPx.toFloat() else 0f
+            val bottomRadius = if (isEffectiveFloating) floatingCornerRadiusPx * keyboardCornerScale else 0f
             if (topRadius <= 0f && bottomRadius <= 0f) {
                 outline.setRect(0, 0, width, height)
             } else if (topRadius == bottomRadius) {
@@ -3355,6 +3368,7 @@ class InputView(
             keyBlurMaskView.invalidate()
         }
         windowManager.view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            keyboardView.invalidateOutline()
             keyBlurMaskView.markKeyRegionsDirty()
             keyBlurMaskView.invalidate()
         }
@@ -3778,6 +3792,19 @@ class InputView(
         kawaiiBar.clearFocusState()
     }
 
+    private var macroFocusClearPending = false
+    private val macroFocusClear = Runnable {
+        macroFocusClearPending = false
+        clearKawaiiBarFocusState()
+    }
+
+    internal fun clearKawaiiBarFocusAfterMacro() {
+        clearKawaiiBarFocusState()
+        if (!macroFocusClearPending) {
+            macroFocusClearPending = post(macroFocusClear)
+        }
+    }
+
     /**
      * Control whether the preedit component should display preedit text.
      * Set to false when preedit is displayed elsewhere (e.g., in floating CandidatesView).
@@ -3933,6 +3960,8 @@ class InputView(
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(macroFocusClear)
+        macroFocusClearPending = false
         removeCallbacks(floatingMoveHandleAutoHideRunnable)
         floatingHandlesWereEffective = false
         internalPrefs.autoHideFloatingMoveHandle.sharedPreferences
@@ -3955,7 +3984,6 @@ class InputView(
         // Components that register on process-scoped singletons must undo that here:
         // scope.clear() below only drops the dependency graph, it does not reach into
         // VoiceInputProviderManager / ClipboardManager / IconThemeManager.
-        windowManager.onScopeTeardown()
         kawaiiBar.onScopeTeardown()
         blurUpdateJob?.cancel()
         blurUpdateScope.cancel()
@@ -3975,6 +4003,34 @@ class InputView(
         }
     }
 
+    override fun updateStrokeAuxBar(
+        state: org.fcitx.fcitx5.android.core.StrokeFilterState,
+        listener: (org.fcitx.fcitx5.android.core.StrokeActionTarget) -> Unit
+    ) {
+        // Same visibility and touch-region rules as syllables; expanded owns its own left bar.
+        if (preeditEmptyState.isEmpty || isFloating || service.candidatesView?.visibility == View.VISIBLE ||
+            !windowManager.isAttached(windowManager.getEssentialWindow(KeyboardWindow))) {
+            clearAuxBar()
+            return
+        }
+        val existing = auxBarContainer.getChildAt(0) as? org.fcitx.fcitx5.android.input.keyboard.StrokeFilterBar
+        val controls = existing ?: org.fcitx.fcitx5.android.input.keyboard.StrokeFilterBar(
+            context, ThemeManager.activeTheme, false,
+            style = org.fcitx.fcitx5.android.input.keyboard.StrokeFilterBar.Style.ABOVE_PREEDIT,
+            dispatch = listener
+        ).also {
+            auxBarContainer.removeAllViews()
+            auxBarContainer.addView(it, FlexboxLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        controls.bind(state)
+        auxBarScrollView.visibility = View.VISIBLE
+        auxBarContainer.requestLayout()
+        lastAuxBarPositionInputs = null
+        updateAuxBarPosition()
+    }
+
     fun updateAuxBar(actions: List<org.fcitx.fcitx5.android.core.AuxBarAction>, listener: KeyActionListener) {
         // When floating keyboard or candidate window is active, disable external aux bar.
         // Tabs are only displayed inside the keyboard when left/right/top/bottom position is configured.
@@ -3985,6 +4041,9 @@ class InputView(
             return
         }
         val container = auxBarContainer
+        if (container.getChildAt(0) is org.fcitx.fcitx5.android.input.keyboard.StrokeFilterBar) {
+            container.removeAllViews()
+        }
         val visibleActions = actions.filterNot { it.isSeparator }
         if (visibleActions.isEmpty()) {
             container.removeAllViews()

@@ -6,15 +6,26 @@ import okhttp3.Request
 import org.fcitx.fcitx5.android.data.WanxiangPayload
 import org.fcitx.fcitx5.android.utils.FileUtil
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 
 internal object WanxiangExtraDictionaries {
     data class Entry(val id: String, val name: String)
+
+    // Accept the missing separator between catalog entries seen upstream on 2026-12-04.
+    private val missingSeparator = Regex("""(?m)^([ \t]*\})([ \t]*\r?\n)(?=[ \t]*\{[ \t]*\r?$)""")
+
     fun parse(text: String): List<Entry> {
         require(text.toByteArray().size <= 256 * 1024)
-        val data = JSONArray(text)
+        val data = try {
+            JSONArray(text)
+        } catch (error: JSONException) {
+            val repaired = missingSeparator.replace(text, "$1,$2")
+            if (repaired == text) throw error
+            JSONArray(repaired)
+        }
         require(data.length() in 1..200) { "附加词库目录为空或过大" }
         val result = (0 until data.length()).map { index ->
             val item = data.getJSONObject(index)
@@ -36,7 +47,10 @@ internal object WanxiangExtraDictionaries {
             check(it.isSuccessful) { "附加词库目录 HTTP ${it.code}" }
             WanxiangGithub.bounded(it.body!!.byteStream(), 256 * 1024)
         }
-        return parse(text).also { FileUtil.writeAtomically(cache(context), text) }
+        val entries = parse(text)
+        val catalog = JSONArray(entries.map { JSONObject().put("id", it.id).put("name", it.name) })
+        FileUtil.writeAtomically(cache(context), catalog.toString())
+        return entries
     }
     private fun hash(file: File, checkActive: () -> Unit): String = file.inputStream().use { input ->
         val digest = MessageDigest.getInstance("SHA-256")

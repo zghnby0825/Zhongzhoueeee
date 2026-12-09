@@ -123,7 +123,7 @@ class StatusAreaEntryUi(override val ctx: Context, private val theme: Theme) : U
             }
         } else if (iconSlot != null) {
             // Try icon theme text/emoji
-            val themedText = IconThemeManager.resolveIcon(iconSlot)
+            val themedText = IconThemeManager.resolveIconText(iconSlot)
             if (themedText != null) {
                 icon.visibility = View.GONE
                 textIcon.visibility = View.VISIBLE

@@ -36,7 +36,7 @@ android {
 val prepareRimeAssets = tasks.register<Sync>("prepareRimeAssets") {
     dependsOn(rootProject.tasks.named("prepareRimeSdk"))
     into(layout.buildDirectory.dir("rime-assets/shared"))
-    from(rootProject.file("native/rime-data")) { include("default.yaml") }
+    from(rootProject.file("native/rime-data")) { include("default.yaml", "stroke-filter.tsv") }
     from(rootProject.file("native/rime-prelude")) {
         include("key_bindings.yaml", "punctuation.yaml", "symbols.yaml")
     }

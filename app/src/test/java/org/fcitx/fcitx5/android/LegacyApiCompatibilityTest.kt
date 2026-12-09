@@ -46,6 +46,7 @@ class LegacyApiCompatibilityTest {
         assertTrue(activity.onCreateOptionsMenu(menu))
         assertEquals(3, menu.size())
         assertNotNull(menu.getItem(0).icon)
+        assertEquals(activity.getString(R.string.save), menu.getItem(2).title)
     }
     @Test fun colorPreviewUsesItsThemeFallbackOnApi23() {
         val activity = Robolectric.buildActivity(CustomThemeActivity::class.java).get()

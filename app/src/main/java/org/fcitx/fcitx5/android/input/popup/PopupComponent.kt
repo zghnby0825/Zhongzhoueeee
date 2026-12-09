@@ -48,18 +48,7 @@ class PopupComponent :
 
     private val showingContainerUi = HashMap<Int, PopupContainerUi>()
 
-    private val keyBottomMargin by lazy {
-        context.dp(ThemeManager.prefs.keyVerticalMargin.getValue())
-    }
-    private val popupWidth by lazy {
-        context.dp(38)
-    }
-    private val popupHeight by lazy {
-        context.dp(116)
-    }
-    private val popupKeyHeight by lazy {
-        context.dp(48)
-    }
+    private val previewTipHeight by lazy { context.dp(6) }
     private val popupRadius by lazy {
         context.dp(ThemeManager.prefs.keyRadius.getValue()).toFloat()
     }
@@ -133,32 +122,22 @@ class PopupComponent :
         }
     }
 
-    private fun showPopup(viewId: Int, content: String, bounds: Rect) {
-        showingEntryUi[viewId]?.apply {
-            dismissJobs[viewId]?.also {
-                dismissJobs.remove(viewId)?.cancel()
-            }
-            lastShowTime = System.currentTimeMillis()
-            setText(content)
-            this@PopupComponent.root.raise(root)
-            return
-        }
-        val popup = (freeEntryUi.poll()
-            ?: PopupEntryUi(context, theme, popupKeyHeight, popupRadius)).apply {
+    private fun showPopup(action: PopupAction.PreviewAction) {
+        val (viewId, content, bounds, horizontalInset, verticalInset) = action
+        val width = (bounds.width() - 2 * horizontalInset).coerceAtLeast(1)
+        val height = (bounds.height() - 2 * verticalInset).coerceAtLeast(context.dp(28)) + previewTipHeight
+        dismissJobs.remove(viewId)?.cancel()
+        val popup = showingEntryUi.getOrPut(viewId) {
+            freeEntryUi.poll() ?: PopupEntryUi(context, theme, previewTipHeight, popupRadius)
+        }.apply {
             lastShowTime = System.currentTimeMillis()
             setText(content)
         }
-        val entryRoot = popup.root
-        if (entryRoot.parent !== root) {
-            (entryRoot.parent as? ViewGroup)?.removeView(entryRoot)
-            root.addView(entryRoot, FrameLayout.LayoutParams(popupWidth, popupHeight))
-        }
-        // Align the popup bottom with the key border bottom [^1].
-        entryRoot.translationX = ((bounds.left + bounds.right - popupWidth) / 2).toFloat()
-        entryRoot.translationY = (bounds.bottom - popupHeight - keyBottomMargin).toFloat()
-        root.raise(entryRoot)
-        entryRoot.visibility = View.VISIBLE
-        showingEntryUi[viewId] = popup
+        root.showPreview(
+            popup.root, width, height,
+            bounds.left + (bounds.width() - width) / 2 - rootBounds.left,
+            bounds.top + verticalInset - context.dp(4) - height - rootBounds.top,
+        )
     }
 
     private fun updatePopup(viewId: Int, content: String) {
@@ -187,61 +166,22 @@ class PopupComponent :
             dismissPopup(viewId)
             return
         }
-        // clear popup preview text         OR create empty popup preview
-        showingEntryUi[viewId]?.setText("") ?: showPopup(viewId, "", bounds)
+        showingEntryUi[viewId]?.let { dismissPopupEntry(viewId, it) }
         val keyboardUi = PopupKeyboardUi(
-            context,
-            theme,
-            rootBounds,
-            bounds,
-            { dismissPopup(viewId) },
-            popupRadius,
-            popupWidth,
-            popupKeyHeight,
-            // position popup keyboard higher, because of [^1]
-            popupHeight + keyBottomMargin,
-            keys,
-            labels
+            context, theme, rootBounds, bounds, { dismissPopup(viewId) }, keys, labels
         )
         showPopupContainer(viewId, keyboardUi)
     }
 
     private fun showLongPressKeyboard(viewId: Int, keyboard: KeyDef.Popup.LongPressKeyboard, bounds: Rect) {
-        // Get base candidates from PopupPreset using baseLabel
         val baseKeys = popupPresetJson?.get(keyboard.baseLabel)
             ?: PopupPreset[keyboard.baseLabel]
             ?: EmojiModifier.produceSkinTones(keyboard.baseLabel, EmojiModifier.SkinTone.Default)
             ?: emptyArray()
-
-        // Prepend the longPress macro as the first candidate
         val keys = arrayOf(keyboard.displayLabel) + baseKeys
-        
-        if (keys.isEmpty()) {
-            dismissPopup(viewId)
-            return
-        }
-
-        // clear popup preview text OR create empty popup preview
-        showingEntryUi[viewId]?.setText("") ?: showPopup(viewId, "", bounds)
-        reallyShowLongPressKeyboard(viewId, keyboard, keys, bounds)
-    }
-
-    private fun reallyShowLongPressKeyboard(viewId: Int, keyboard: KeyDef.Popup.LongPressKeyboard, keys: Array<String>, bounds: Rect) {
-        // Create a special keyboard UI that can execute the longPress macro when first item is selected
-        val keyboardUi = LongPressPopupKeyboardUi(
-            context,
-            theme,
-            rootBounds,
-            bounds,
-            { dismissPopup(viewId) },
-            popupRadius,
-            popupWidth,
-            popupKeyHeight,
-            // position popup keyboard higher, because of [^1]
-            popupHeight + keyBottomMargin,
-            keys,
-            keys,
-            keyboard.action
+        showingEntryUi[viewId]?.let { dismissPopupEntry(viewId, it) }
+        val keyboardUi = PopupKeyboardUi(
+            context, theme, rootBounds, bounds, { dismissPopup(viewId) }, keys, keys, keyboard.action
         )
         showPopupContainer(viewId, keyboardUi)
     }
@@ -266,6 +206,7 @@ class PopupComponent :
     }
 
     private fun showPopupContainer(viewId: Int, ui: PopupContainerUi) {
+        dismissPopupContainer(viewId)
         root.apply {
             add(ui.root, lParams {
                 leftMargin = ui.triggerBounds.left + ui.offsetX - rootBounds.left
@@ -296,8 +237,8 @@ class PopupComponent :
                 dismissJobs.remove(viewId)?.cancel()
                 dismissJobs[viewId] = service.lifecycleScope.launch {
                     delay(timeLeft)
-                    dismissPopupEntry(viewId, it)
                     dismissJobs.remove(viewId)
+                    dismissPopupEntry(viewId, it)
                 }
             }
         }
@@ -311,8 +252,9 @@ class PopupComponent :
     }
 
     private fun dismissPopupEntry(viewId: Int, popup: PopupEntryUi) {
+        dismissJobs.remove(viewId)?.cancel()
         showingEntryUi.remove(viewId)
-        // Keep the fixed-size entry attached so the next preview only updates its drawing.
+        // Keep the pooled entry attached so the next preview can reuse it.
         popup.root.visibility = View.INVISIBLE
         freeEntryUi.add(popup)
     }
@@ -343,7 +285,7 @@ class PopupComponent :
                 is PopupAction.ChangeFocusAction -> outResult = changeFocus(viewId, x, y)
                 is PopupAction.DismissAction -> dismissPopup(viewId)
                 is PopupAction.DismissAllAction -> dismissAll(exceptViewId)
-                is PopupAction.PreviewAction -> showPopup(viewId, content, bounds)
+                is PopupAction.PreviewAction -> showPopup(this)
                 is PopupAction.PreviewUpdateAction -> updatePopup(viewId, content)
                 is PopupAction.ShowKeyboardAction -> showKeyboard(viewId, keyboard, bounds)
                 is PopupAction.ShowLongPressKeyboardAction -> showLongPressKeyboard(viewId, keyboard, bounds)
@@ -374,6 +316,24 @@ internal class PopupLayer(context: Context) : FrameLayout(context) {
 
     override fun getChildDrawingOrder(childCount: Int, drawingPosition: Int): Int =
         indexOfChild(order[drawingPosition])
+
+    fun showPreview(child: View, width: Int, height: Int, left: Int, top: Int) {
+        if (child.parent !== this) {
+            (child.parent as? ViewGroup)?.removeView(child)
+            addView(child, LayoutParams(width, height))
+        } else {
+            val params = child.layoutParams
+            if (params.width != width || params.height != height) {
+                params.width = width
+                params.height = height
+                child.layoutParams = params
+            }
+        }
+        child.translationX = left.toFloat()
+        child.translationY = top.toFloat()
+        raise(child)
+        child.visibility = View.VISIBLE
+    }
 
     fun raise(child: View) {
         if (order.lastOrNull() === child || !order.remove(child)) return

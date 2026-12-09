@@ -1,0 +1,14 @@
+{
+  "characters": 110125,
+  "entries": 165996,
+  "mainland_characters": 6940,
+  "supplementary_characters": 82458,
+  "sha256": "6c6907c50cfb1dcacabc0e39d062934c8c25814ee1a5876cb45dc9a60d62f8ef",
+  "source_sha256": {
+    "stroke.dict.yaml": "b3e93dce89c185f45c3d6e189b86b3a8626913352cc85e1094c786579a665791",
+    "stroke-order.tsv": "db5dc514cae95723884e4041f722384ac695399dc8230daf7c3a713c9f9a166c"
+  },
+  "rime_stroke_commit": "1e8fff9b9494ddec23b0cbc526bcfd8171a6fd48",
+  "youmo_commit": "8f78e8f3ef84f343c40c4d9bde8449a5a75123d8",
+  "policy": "mainland-first; fallback variants; first Unicode scalar; prefix"
+}

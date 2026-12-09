@@ -96,7 +96,7 @@ class IdleUi(
     @DrawableRes
     private val defaultHideKeyboardIcon = R.drawable.ic_baseline_arrow_drop_down_24
 
-    val menuButton = ToolButton(ctx, R.drawable.ic_baseline_more_horiz_24, theme).apply {
+    val menuButton = ToolButton(ctx, R.drawable.ic_baseline_more_horiz_24, theme, barStyle = true).apply {
         iconRotation = menuButtonRotation
         applySystemButtonConfig(this, toolbarToggleConfig, defaultMenuIcon)
         if (toolbarToggleConfig.label.isNullOrEmpty()) {
@@ -104,7 +104,7 @@ class IdleUi(
         }
     }
 
-    val hideKeyboardButton = ToolButton(ctx, R.drawable.ic_baseline_arrow_drop_down_24, theme).apply {
+    val hideKeyboardButton = ToolButton(ctx, R.drawable.ic_baseline_arrow_drop_down_24, theme, barStyle = true).apply {
         applySystemButtonConfig(this, hideKeyboardConfig, defaultHideKeyboardIcon)
         contentDescription = hideKeyboardConfig.label ?: ctx.getString(R.string.hide_keyboard)
     }
@@ -136,7 +136,7 @@ class IdleUi(
     private var voiceWavePhase = 0
     private var lastVoiceLevelAt = 0L
 
-    val voiceInputFinishButton = ToolButton(ctx, R.drawable.ic_baseline_stop_24, theme).apply {
+    val voiceInputFinishButton = ToolButton(ctx, R.drawable.ic_baseline_stop_24, theme, barStyle = true).apply {
         contentDescription = ctx.getString(R.string.voice_input_finish)
     }
 
@@ -283,7 +283,7 @@ class IdleUi(
             button.setIconFromDrawable(iconInfo.drawable, tintWithTheme = iconInfo.tintWithTheme)
             return true
         }
-        val textValue = IconThemeManager.resolveIcon(slot)
+        val textValue = IconThemeManager.resolveIconText(slot)
         if (textValue != null) {
             button.setText(textValue)
             return true

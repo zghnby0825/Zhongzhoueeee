@@ -10,10 +10,17 @@
 #include <rime_levers_api.h>
 #include <stdexcept>
 #include <utility>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #if INPUT_DIAGNOSTICS
 #include <sys/resource.h>
 #endif
 #ifdef __ANDROID__
+#include <android/log.h>
 #include <android/trace.h>
 #endif
 
@@ -120,6 +127,249 @@ bool configListExists(RimeApi* api, RimeConfig* config, const std::string& path)
     if (!api->config_begin_list(&iterator, config, path.c_str())) return false;
     api->config_end(&iterator);
     return true;
+}
+
+// user.yaml stays in memory while a reused session's Switcher holds the shared user
+// ConfigData. librime has no public config_save entry point, so the direct frontend
+// mirrors that public tree and atomically replaces user.yaml after a save_options write.
+// The emitter intentionally writes semantically equivalent plain YAML rather than
+// preserving comments, matching what librime itself does whenever it saves the config.
+enum class ConfigNodeKind { Null, Scalar, List, Map };
+
+struct ConfigEntry {
+    std::string key, path;
+};
+
+std::string joinConfigPath(const std::string& parent, const std::string& key) {
+    if (parent.empty() || parent == "/") return key;
+    return parent + "/" + key;
+}
+
+bool configPathKeyUsable(const std::string& key) {
+    if (key.empty() || key.find('/') != std::string::npos) return false;
+    // librime resolves a component beginning with @ followed by an alphanumeric
+    // character as a list reference before trying a literal map key.
+    if (key.size() >= 2 && key[0] == '@') {
+        const char second = key[1];
+        if ((second >= '0' && second <= '9') || (second >= 'a' && second <= 'z') ||
+            (second >= 'A' && second <= 'Z')) return false;
+    }
+    return true;
+}
+
+bool configSerializationAvailable(RimeApi* api) {
+    return RIME_API_AVAILABLE(api, config_begin_map) && RIME_API_AVAILABLE(api, config_begin_list) &&
+           RIME_API_AVAILABLE(api, config_next) && RIME_API_AVAILABLE(api, config_end) &&
+           RIME_API_AVAILABLE(api, config_get_cstring);
+}
+
+bool readConfigEntries(RimeApi* api, RimeConfig* config, const std::string& path, bool map,
+                       std::vector<ConfigEntry>& entries) {
+    entries.clear();
+    RimeConfigIterator iterator{};
+    const bool opened = map ? api->config_begin_map(&iterator, config, path.c_str())
+                            : api->config_begin_list(&iterator, config, path.c_str());
+    if (!opened) return false;
+    ScopeExit cleanup([&] { api->config_end(&iterator); });
+    while (api->config_next(&iterator)) {
+        std::string key = safe(iterator.key);
+        if (key.empty() || (map && !configPathKeyUsable(key))) return false;
+        std::string childPath = safe(iterator.path);
+        if (childPath.empty()) childPath = joinConfigPath(path, key);
+        entries.push_back({std::move(key), std::move(childPath)});
+    }
+    return true;
+}
+
+ConfigNodeKind configNodeKind(RimeApi* api, RimeConfig* config, const std::string& path) {
+    RimeConfigIterator iterator{};
+    if (api->config_begin_map(&iterator, config, path.c_str())) {
+        api->config_end(&iterator);
+        return ConfigNodeKind::Map;
+    }
+    iterator = RimeConfigIterator{};
+    if (api->config_begin_list(&iterator, config, path.c_str())) {
+        api->config_end(&iterator);
+        return ConfigNodeKind::List;
+    }
+    if (api->config_get_cstring(config, path.c_str())) return ConfigNodeKind::Scalar;
+    return ConfigNodeKind::Null;
+}
+
+bool yamlPlainSafe(const std::string& value) {
+    // yaml-cpp resolves these spellings as Null even though librime scalars are strings.
+    if (value.empty() || value == "~" || value == "null" || value == "Null" || value == "NULL") return false;
+    return std::all_of(value.begin(), value.end(), [](char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+               (ch >= '0' && ch <= '9') || ch == '_' || ch == '.';
+    });
+}
+
+std::string yamlScalar(const std::string& value) {
+    if (yamlPlainSafe(value)) return value;
+    std::string output("\"");
+    constexpr char digits[] = "0123456789abcdef";
+    for (const unsigned char ch : value) {
+        switch (ch) {
+            case '\\': output += "\\\\"; break;
+            case '"': output += "\\\""; break;
+            case '\n': output += "\\n"; break;
+            case '\r': output += "\\r"; break;
+            case '\t': output += "\\t"; break;
+            case '\b': output += "\\b"; break;
+            case '\f': output += "\\f"; break;
+            default:
+                if (ch < 0x20 || ch == 0x7f) {
+                    output += "\\x";
+                    output += digits[(ch >> 4) & 0x0f];
+                    output += digits[ch & 0x0f];
+                } else {
+                    output += static_cast<char>(ch);
+                }
+        }
+    }
+    output += '"';
+    return output;
+}
+
+constexpr int maxConfigYamlDepth = 64;
+
+bool serializeInlineConfigNode(RimeApi* api, RimeConfig* config, const std::string& path,
+                               int depth, std::string& output) {
+    if (depth >= maxConfigYamlDepth) return false;
+    const auto kind = configNodeKind(api, config, path);
+    if (kind == ConfigNodeKind::Null) {
+        output += "~";
+        return true;
+    }
+    if (kind == ConfigNodeKind::Scalar) {
+        const char* scalar = api->config_get_cstring(config, path.c_str());
+        if (!scalar) return false;
+        output += yamlScalar(scalar);
+        return true;
+    }
+    std::vector<ConfigEntry> entries;
+    if (!readConfigEntries(api, config, path, kind == ConfigNodeKind::Map, entries)) return false;
+    if (kind == ConfigNodeKind::Map) {
+        output += '{';
+        bool first = true;
+        for (const auto& entry : entries) {
+            if (configNodeKind(api, config, entry.path) == ConfigNodeKind::Null) continue;
+            if (!first) output += ", ";
+            output += yamlScalar(entry.key);
+            output += ": ";
+            if (!serializeInlineConfigNode(api, config, entry.path, depth + 1, output)) return false;
+            first = false;
+        }
+        output += '}';
+        return true;
+    }
+    output += '[';
+    for (size_t index = 0; index < entries.size(); ++index) {
+        if (index != 0) output += ", ";
+        if (!serializeInlineConfigNode(api, config, entries[index].path, depth + 1, output)) return false;
+    }
+    output += ']';
+    return true;
+}
+
+bool appendBlockYamlList(RimeApi* api, RimeConfig* config, const std::string& path,
+                         int depth, int indent, std::string& output) {
+    if (depth >= maxConfigYamlDepth) return false;
+    std::vector<ConfigEntry> entries;
+    if (!readConfigEntries(api, config, path, false, entries)) return false;
+    for (const auto& entry : entries) {
+        output.append(static_cast<size_t>(indent * 2), ' ');
+        output += "- ";
+        if (!serializeInlineConfigNode(api, config, entry.path, depth + 1, output)) return false;
+        output += '\n';
+    }
+    return true;
+}
+
+bool appendBlockYamlMap(RimeApi* api, RimeConfig* config, const std::string& path,
+                        int depth, int indent, std::string& output) {
+    if (depth >= maxConfigYamlDepth) return false;
+    std::vector<ConfigEntry> entries;
+    if (!readConfigEntries(api, config, path, true, entries)) return false;
+    for (const auto& entry : entries) {
+        const auto kind = configNodeKind(api, config, entry.path);
+        if (kind == ConfigNodeKind::Null) continue;
+        output.append(static_cast<size_t>(indent * 2), ' ');
+        output += yamlScalar(entry.key);
+        output += ':';
+        if (kind == ConfigNodeKind::Scalar) {
+            output += ' ';
+            if (!serializeInlineConfigNode(api, config, entry.path, depth + 1, output)) return false;
+            output += '\n';
+            continue;
+        }
+        std::vector<ConfigEntry> childEntries;
+        if (!readConfigEntries(api, config, entry.path, kind == ConfigNodeKind::Map, childEntries)) return false;
+        if (kind == ConfigNodeKind::Map) {
+            bool visible = false;
+            for (const auto& child : childEntries)
+                if (configNodeKind(api, config, child.path) != ConfigNodeKind::Null) { visible = true; break; }
+            if (!visible) {
+                output += " {}\n";
+                continue;
+            }
+            output += '\n';
+            if (!appendBlockYamlMap(api, config, entry.path, depth + 1, indent + 1, output)) return false;
+            continue;
+        }
+        if (childEntries.empty()) {
+            output += " []\n";
+            continue;
+        }
+        output += '\n';
+        if (!appendBlockYamlList(api, config, entry.path, depth + 1, indent + 1, output)) return false;
+    }
+    return true;
+}
+
+bool serializeConfigYaml(RimeApi* api, RimeConfig* config, std::string& output) {
+    output.clear();
+    if (!configSerializationAvailable(api)) return false;
+    if (configNodeKind(api, config, "") != ConfigNodeKind::Map) return false;
+    std::vector<ConfigEntry> entries;
+    if (!readConfigEntries(api, config, "", true, entries)) return false;
+    bool visible = false;
+    for (const auto& entry : entries)
+        if (configNodeKind(api, config, entry.path) != ConfigNodeKind::Null) { visible = true; break; }
+    if (!visible) {
+        output = "{}\n";
+        return true;
+    }
+    return appendBlockYamlMap(api, config, "", 0, 0, output);
+}
+
+bool writeFileAtomically(const std::filesystem::path& target, const std::string& content) {
+    if (target.empty() || !target.has_parent_path()) return false;
+    const auto temporary = target.parent_path() / (target.filename().string() + ".direct-rime.tmp");
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        if (!output) return false;
+        output.write(content.data(), static_cast<std::streamsize>(content.size()));
+        output.flush();
+        output.close();
+        if (!output) {
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            return false;
+        }
+    }
+#ifdef _WIN32
+    if (MoveFileExW(temporary.wstring().c_str(), target.wstring().c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0) return true;
+#else
+    std::error_code error;
+    std::filesystem::rename(temporary, target, error);
+    if (!error) return true;
+#endif
+    std::error_code ignored;
+    std::filesystem::remove(temporary, ignored);
+    return false;
 }
 bool containsKey(const std::vector<std::string>& keys, const std::string& key) {
     return std::find(keys.begin(), keys.end(), key) != keys.end();
@@ -310,6 +560,8 @@ bool Snapshot::canReusePresentation(const Snapshot& previous) const {
     return !handled && commit.empty() && gate == Ready && previous.gate == Ready &&
         generation == previous.generation && optionsRevision == previous.optionsRevision &&
         tabsRevision == previous.tabsRevision &&
+        strokeSequence == previous.strokeSequence && strokeAvailable == previous.strokeAvailable &&
+        strokeTruncated == previous.strokeTruncated && strokeEpoch == previous.strokeEpoch &&
         ascii == previous.ascii && page == previous.page && lastPage == previous.lastPage &&
         cursor == previous.cursor && highlighted == previous.highlighted &&
         preedit == previous.preedit && schema == previous.schema && schemaName == previous.schemaName &&
@@ -325,7 +577,7 @@ bool Snapshot::canCachePresentation() const {
         bytes += text.size();
         return true;
     };
-    for (const auto* text : {&commit, &preedit, &schema, &schemaName, &preview})
+    for (const auto* text : {&commit, &preedit, &schema, &schemaName, &preview, &strokeSequence})
         if (!fits(*text)) return false;
     for (const auto* values : {&candidates, &comments, &tabs, &labels}) {
         if (values->size() > maxStrings - strings) return false;
@@ -341,8 +593,24 @@ void Engine::owner() const {
 }
 void Engine::notification(void* context, RimeSessionId, const char* type, const char* value) {
     // librime can call this from its maintenance thread. Do not touch JNI/session state.
+    auto* engine = static_cast<Engine*>(context);
     if (std::strcmp(type, "schema") == 0 || std::strcmp(type, "option") == 0)
-        ++static_cast<Engine*>(context)->optionsRevision_;
+        ++engine->optionsRevision_;
+    if (std::strcmp(type, "option") == 0) {
+        // The notification is emitted before Switcher writes the shared user ConfigData.
+        // Record only the name here; the owner thread compares memory after the outer
+        // key/action so schema resets and runtime-only switches are not saved.
+        try {
+            std::string option(value);
+            if (!option.empty() && option[0] == '!') option.erase(0, 1);
+            if (!option.empty()) {
+                std::lock_guard<std::mutex> lock(engine->optionNotificationMutex_);
+                engine->pendingOptionNotifications_.insert(std::move(option));
+            }
+        } catch (...) {
+            // A C notification callback cannot propagate exceptions through librime.
+        }
+    }
     if (std::strcmp(type, "deploy") == 0) {
         auto* engine = static_cast<Engine*>(context);
         const bool failure = std::strcmp(value, "failure") == 0;
@@ -379,7 +647,11 @@ void Engine::start(const std::string& shared, const std::string& user,
     }
 }
 void Engine::initialize(bool fullCheck) {
+    clearStroke();
+    strokeSuppressedReleases_.clear();
+    strokeDictionary_.load((std::filesystem::path(shared_) / "stroke-filter.tsv").string());
     inputTypePreferences_.clear(); // Deployment/profile changes invalidate compiled selections.
+    clearSaveOptionTracking();
     invalidateStatusCache();
     deployFailed_.store(false);
     deployDegraded_.store(false);
@@ -418,7 +690,10 @@ void Engine::initialize(bool fullCheck) {
 }
 void Engine::stop() {
     owner();
+    clearStroke();
+    strokeSuppressedReleases_.clear();
     inputTypePreferences_.clear();
+    clearSaveOptionTracking();
     invalidateStatusCache();
     if (!started_) return;
     api_->join_maintenance_thread();
@@ -436,6 +711,8 @@ Gate Engine::gate(int64_t generation) const {
     return Ready;
 }
 void Engine::clearSession() {
+    clearStroke();
+    strokeSuppressedReleases_.clear();
     invalidateStatusCache();
     if (!session_) return;
     // Never learn or deliver unfinished input from the previous editor.
@@ -448,11 +725,14 @@ void Engine::clearSession() {
     }
     tabs_.clear();
 }
-Snapshot Engine::begin(int64_t generation, const std::string& program, bool noLearning) {
+Snapshot Engine::begin(int64_t generation, const std::string& program, bool noLearning,
+                       bool reuseAcrossApps) {
     Trace trace("rime.direct.bind");
     owner();
     timing_.fill(0);
     if (generation <= generation_) { Snapshot s; s.generation = generation; s.gate = Stale; return s; }
+    clearStroke();
+    strokeSuppressedReleases_.clear();
     invalidateStatusCache();
     ++optionsRevision_;
     generation_ = generation; active_ = false;
@@ -460,8 +740,11 @@ Snapshot Engine::begin(int64_t generation, const std::string& program, bool noLe
       if (started_ && !api_->is_maintenance_mode() && !deployFailed_.load()) {
         // Lua components can retain private context beyond clear_composition.
         // Do not carry that runtime across sensitive fields in either direction.
-        const bool reuse = session_ && !noLearning && !sessionNoLearning_ &&
-            !program.empty() && program == sessionProgram_ && api_->find_session(session_);
+        // Ordinary editors may share one session when requested; sensitive boundaries
+        // still always reconstruct the native runtime in both directions.
+        const bool sameEditorProgram = !program.empty() && program == sessionProgram_;
+        const bool reuse = session_ && !noLearning && !sessionHadNoLearning_ &&
+            (sameEditorProgram || reuseAcrossApps) && api_->find_session(session_);
         if (reuse) {
             Trace reuseTrace("rime.direct.reuse_session");
             clearSession(); ++sessionsReused_;
@@ -471,16 +754,22 @@ Snapshot Engine::begin(int64_t generation, const std::string& program, bool noLe
             if (!schemas().empty()) {
                 Trace createTrace("rime.direct.create_session");
                 session_ = api_->create_session();
-                if (session_) ++sessionsCreated_;
+                if (session_) {
+                    ++sessionsCreated_;
+                    sessionHadNoLearning_ = false;
+                }
             }
         }
         if (session_) {
             sessionProgram_ = program;
             sessionNoLearning_ = noLearning;
+            if (noLearning) sessionHadNoLearning_ = true;
             api_->set_option(session_, "_no_learning", noLearning);
             api_->set_property(session_, "client_app", program.c_str());
             applyInputTypePreference();
+            primeUserOptionCache();
             active_ = true;
+            flushNotifiedSaveOptions();
         }
       } }
     return snapshot(generation);
@@ -488,6 +777,8 @@ Snapshot Engine::begin(int64_t generation, const std::string& program, bool noLe
 Snapshot Engine::end(int64_t generation) {
     owner();
     if (generation == generation_) {
+        clearStroke();
+        strokeSuppressedReleases_.clear();
         invalidateStatusCache();
         Trace trace("rime.direct.end_binding");
         if (active_) { clearSession(); ++sessionsEnded_; }
@@ -504,9 +795,34 @@ Snapshot Engine::key(int64_t generation, int sym, int mask, bool release, bool s
     timing_.fill(0);
     if (gate(generation) != Ready) return snapshot(generation);
     const auto inputStatistics = captureInputStatistics(statistics);
+    // Check the root before suppressing releases: a stale filtered menu must be invalidated,
+    // but a release must never be forwarded to the now-unfiltered schema as a side effect.
+    if (!strokeSequence_.empty() && !strokeRootMatches()) {
+        clearStroke();
+        if (release) strokeSuppressedReleases_.erase(sym);
+        else strokeSuppressedReleases_.insert(sym);
+        return snapshot(generation, !release, inputStatistics);
+    }
+    if (release && strokeSuppressedReleases_.erase(sym))
+        return snapshot(generation, false, inputStatistics);
+    // A release-only schema binding cannot be resolved against the filtered view safely.
+    if (release && !strokeSequence_.empty()) return snapshot(generation, false, inputStatistics);
+    if (!release) {
+        strokeSuppressedReleases_.erase(sym);
+        if (strokeKey(sym, mask)) {
+            strokeSuppressedReleases_.insert(sym);
+            // Filtered selection still enters librime and may trigger Switcher's save_options.
+            // Preserve the same post-operation flush as the ordinary process_key path.
+            flushNotifiedSaveOptions();
+            return snapshot(generation, true, inputStatistics);
+        }
+        // A fresh non-filter key starts a new root identity, even if its rendered text is equal.
+        clearStroke();
+    }
     const int states = rimeMask(mask, release);
     bool handled;
     { CoreTrace trace("rime.direct.process_key", timing_); handled = api_->process_key(session_, sym, states); }
+    flushNotifiedSaveOptions();
     return snapshot(generation, handled, inputStatistics);
 }
 bool Engine::highlightLanded(size_t index, bool pageLocal) {
@@ -531,11 +847,40 @@ Snapshot Engine::action(int64_t generation, int64_t revision, int action, int in
     if (gate(generation) != Ready) return snapshot(generation);
     if (revision != revision_) { Snapshot s; s.generation = generation; s.gate = Stale; return s; }
     const auto inputStatistics = captureInputStatistics(statistics);
+    if (!strokeSequence_.empty() && !strokeRootMatches()) {
+        clearStroke();
+        return snapshot(generation, true, inputStatistics);
+    }
+    const bool filtered = !strokeSequence_.empty();
+    const bool candidateAction = action == 1 || action == 5 || action == 11 || action == 12 || action == 14 || action == 15;
+    std::optional<size_t> mapped;
+    if (filtered && candidateAction) {
+        mapped = strokeTarget(index, action == 1 || action == 5 || action == 14);
+        if (!mapped) return snapshot(generation, true, inputStatistics);
+    }
+    // Read/expand, page navigation and stroke edits keep the same root composition.
+    if (!candidateAction && action != 2 && action != 13 && action != 16 && action != 17 && !(filtered && action == 10))
+        clearStroke();
     { CoreTrace core("rime.direct.action_core", timing_);
       switch (action) {
     case 0: api_->clear_composition(session_); break;
-    case 1: if (index >= 0) api_->select_candidate_on_current_page(session_, index); break;
-    case 2: if (RIME_API_AVAILABLE(api_, change_page)) api_->change_page(session_, index < 0); break;
+    case 1: case 11:
+        if (filtered) {
+            if (RIME_API_AVAILABLE(api_, select_candidate)) {
+                clearStroke(); api_->select_candidate(session_, *mapped);
+            }
+        } else {
+            clearStroke();
+            if (index >= 0) {
+                if (action == 1) api_->select_candidate_on_current_page(session_, index);
+                else api_->select_candidate(session_, index);
+            }
+        }
+        break;
+    case 2:
+        if (filtered) moveStrokePage(index < 0);
+        else if (RIME_API_AVAILABLE(api_, change_page)) api_->change_page(session_, index < 0);
+        break;
     case 3:
         api_->set_option(session_, "ascii_mode", false);
         if (api_->select_schema(session_, value.c_str())) applyInputTypePreference();
@@ -544,43 +889,77 @@ Snapshot Engine::action(int64_t generation, int64_t revision, int action, int in
         if (index >= 0 && static_cast<size_t>(index) < tabs_.size() && RIME_API_AVAILABLE(api_, select_tab))
             api_->select_tab(session_, 0, tabs_[index].label.c_str(), tabs_[index].span);
         break;
-    case 5:
-        if (index >= 0 && RIME_API_AVAILABLE(api_, delete_candidate_on_current_page))
-            api_->delete_candidate_on_current_page(session_, index);
+    case 5: case 12:
+        if (filtered) {
+            if (RIME_API_AVAILABLE(api_, delete_candidate)) {
+                clearStroke(); api_->delete_candidate(session_, *mapped);
+            }
+        } else {
+            clearStroke();
+            if (index >= 0 && action == 5 && RIME_API_AVAILABLE(api_, delete_candidate_on_current_page))
+                api_->delete_candidate_on_current_page(session_, index);
+            else if (index >= 0 && action == 12 && RIME_API_AVAILABLE(api_, delete_candidate))
+                api_->delete_candidate(session_, index);
+        }
         break;
     case 6: setOption("ascii_mode", !api_->get_option(session_, "ascii_mode")); break;
     case 7: if (RIME_API_AVAILABLE(api_, clear_tabs)) api_->clear_tabs(session_); break;
-    case 8: setOption(value, index != 0); break;
+    case 8:
+        setOption(value, index != 0);
+        if (value == "_no_learning") {
+            sessionNoLearning_ = index != 0;
+            if (index != 0) sessionHadNoLearning_ = true;
+        }
+        break;
     case 9: if (index >= 0 && RIME_API_AVAILABLE(api_, set_caret_pos)) api_->set_caret_pos(session_, index); break;
-    case 10: api_->commit_composition(session_); break;
-    case 11: if (index >= 0) api_->select_candidate(session_, index); break;
-    case 12: if (index >= 0 && RIME_API_AVAILABLE(api_, delete_candidate)) api_->delete_candidate(session_, index); break;
+    case 10:
+        if (filtered) selectStroke(strokeHighlight_, true);
+        else api_->commit_composition(session_);
+        break;
     case 13: break; // Read current output without moving the caret or recomposing.
     case 14: case 15: {
-        // Schema-driven candidate edits act on the highlighted candidate:
-        // highlight the target of this snapshot, then deliver the schema's own key to it.
-        // value is "<keysym> <frontend mask>", resolved from sequenceKeys() by the frontend.
+        // Always map BEFORE highlighting; the public menu has its own page/highlight afterwards.
         std::istringstream parsed(value);
         int sym = 0, mask = 0;
         if (index < 0 || !(parsed >> sym >> mask) || sym <= 0) break;
-        const auto target = static_cast<size_t>(index);
-        const bool pageLocal = action == 14;
+        const auto target = filtered ? *mapped : static_cast<size_t>(index);
+        const bool pageLocal = !filtered && action == 14;
         if (pageLocal) {
             if (!RIME_API_AVAILABLE(api_, highlight_candidate_on_current_page)) break;
+            clearStroke();
             api_->highlight_candidate_on_current_page(session_, target);
         } else {
             if (!RIME_API_AVAILABLE(api_, highlight_candidate)) break;
+            if (!filtered) clearStroke();
             api_->highlight_candidate(session_, target);
         }
-        // Context::Highlight() reports false when the target is already selected,
-        // which is the normal case for a pinned or already-forwarded candidate, so
-        // observe the selection instead of trusting that Bool to decide delivery.
-        if (highlightLanded(target, pageLocal))
-            api_->process_key(session_, sym, rimeMask(mask, false));
+        // Already-highlighted returns false in Rime. Verify both the global landing and,
+        // for a filtered target, its identity AFTER highlighting may have rebuilt the menu.
+        const bool safeTarget = highlightLanded(target, pageLocal) &&
+            (!filtered || strokeTarget(index, action == 14) == mapped);
+        if (filtered) clearStroke();
+        if (safeTarget) api_->process_key(session_, sym, rimeMask(mask, false));
         break;
     }
+    case 16:
+        if (strokeAvailable_ && value.size() == 1 && StrokeDictionary::validSequence(value) &&
+            strokeSequence_.size() < StrokeDictionary::maxSequence) {
+            strokeSequence_ += value;
+            strokeViewDirty_ = true;
+            strokePage_ = strokeHighlight_ = 0;
+        }
+        break;
+    case 17:
+        if (index == 0) clearStroke();
+        else if (index == 1 && !strokeSequence_.empty()) {
+            strokeSequence_.pop_back();
+            strokeViewDirty_ = true;
+            strokePage_ = strokeHighlight_ = 0;
+        }
+        break;
     default: throw std::invalid_argument("unknown direct Rime action");
       } }
+    flushNotifiedSaveOptions();
     return snapshot(generation, action != 13, inputStatistics);
 }
 int64_t Engine::captureInputStatistics(bool requested) const {
@@ -688,6 +1067,8 @@ Snapshot Engine::snapshot(int64_t generation, bool handled, int64_t inputStatist
     s.revision = ++revision_;
     if (s.gate != Ready) {
         invalidateStatusCache();
+        if (strokeRoot_ || !strokeSequence_.empty() || strokeAvailable_) clearStroke();
+        s.strokeEpoch = strokeEpoch_;
         return s; // Gated keys are always swallowed, including release.
     }
     s.inputStatistics = inputStatistics;
@@ -697,9 +1078,16 @@ Snapshot Engine::snapshot(int64_t generation, bool handled, int64_t inputStatist
         ScopeExit cleanup([&] { api_->free_commit(&commit); });
         s.commit = safe(commit.text);
       } }
+    if (!s.commit.empty()) clearStroke();
+    int menuPageSize = 0;
+    std::string menuSelectKeys;
+    bool contextAvailable = false;
     RimeContext context{}; RIME_STRUCT_INIT(RimeContext, context);
     { TimedTrace trace("rime.direct.read_context", timing_[2]);
       if (api_->get_context(session_, &context)) {
+        contextAvailable = true;
+        menuPageSize = context.menu.page_size;
+        menuSelectKeys = safe(context.menu.select_keys);
         ScopeExit cleanup([&] { api_->free_context(&context); });
         s.preedit = safe(context.composition.preedit); s.cursor = context.composition.cursor_pos;
         s.highlighted = context.menu.highlighted_candidate_index;
@@ -738,6 +1126,39 @@ Snapshot Engine::snapshot(int64_t generation, bool handled, int64_t inputStatist
     s.tabsRevision = tabsRevision_;
     { TimedTrace statusTrace("rime.direct.read_status", timing_[3]); readStatus(s); }
     s.optionsRevision = optionsRevision_.load();
+    const bool strokeCapable = strokeDictionary_.available() &&
+        RIME_API_AVAILABLE(api_, candidate_list_from_index) && RIME_API_AVAILABLE(api_, candidate_list_next) &&
+        RIME_API_AVAILABLE(api_, candidate_list_end) && RIME_API_AVAILABLE(api_, select_candidate) &&
+        RIME_API_AVAILABLE(api_, get_input) && RIME_API_AVAILABLE(api_, get_caret_pos);
+    if (strokeCapable) {
+        std::string input;
+        size_t caret = 0;
+        bool inputReadable = false;
+        try {
+            const char* raw = api_->get_input(session_);
+            if (raw) { input = raw; caret = api_->get_caret_pos(session_); inputReadable = caret <= input.size(); }
+        } catch (...) { /* Optional filtering must not make ordinary typing fail. */ }
+        auto root = s;
+        root.handled = false;
+        root.commit.clear();
+        const bool changed = strokeRoot_ && (!root.canReusePresentation(*strokeRoot_) ||
+            input != strokeRootInput_ || caret != strokeRootCaret_ ||
+            std::clamp(menuPageSize, 1, 256) != strokePageSize_ ||
+            menuSelectKeys != strokeSelectKeys_);
+        if (changed) clearStroke();
+        // No stroke labels enter tabs_; All/character-mode options remain the engine's own options.
+        strokeAvailable_ = inputReadable && !input.empty() && input.front() != '/' &&
+            contextAvailable && !s.ascii && !s.schema.empty() && !s.preedit.empty() &&
+            menuPageSize > 0 && menuPageSize <= 256 && !s.candidates.empty();
+        if (!strokeAvailable_ && !strokeSequence_.empty()) clearStroke();
+        strokeRoot_ = std::move(root);
+        strokeRootInput_ = std::move(input);
+        strokeRootCaret_ = caret;
+    } else {
+        if (strokeRoot_ || !strokeSequence_.empty() || strokeAvailable_) clearStroke();
+        strokeAvailable_ = false;
+    }
+    presentStroke(s, menuPageSize, menuSelectKeys);
     return s;
 }
 bool Engine::deploy() {
@@ -993,28 +1414,136 @@ void Engine::setOption(const std::string& option, bool value) {
     api_->set_option(session_, option.c_str(), value);
     if (saveableOption(option)) rememberOption(option, value);
 }
+void Engine::loadSaveOptions() {
+    if (saveOptionsLoaded_) return;
+    if (!RIME_API_AVAILABLE(api_, config_open) || !RIME_API_AVAILABLE(api_, config_list_size) ||
+        !RIME_API_AVAILABLE(api_, config_get_cstring) || !RIME_API_AVAILABLE(api_, config_close)) return;
+    // Switcher owns the .default schema, not the active input schema. Its
+    // restore whitelist therefore comes only from the deployed default config.
+    RimeConfig config{};
+    if (!api_->config_open("default", &config)) return;
+    ScopeExit cleanup([&] { api_->config_close(&config); });
+    saveOptions_.clear();
+    const auto count = api_->config_list_size(&config, "switcher/save_options");
+    for (size_t i = 0; i < count; ++i) {
+        auto name = safe(api_->config_get_cstring(&config, ("switcher/save_options/@" + std::to_string(i)).c_str()));
+        if (!name.empty()) saveOptions_.insert(name);
+    }
+    saveOptionsLoaded_ = true;
+}
 bool Engine::saveableOption(const std::string& option) {
     // Only the options librime's own switcher persists are remembered; an option a
     // schema pins with `reset` keeps its declared default, exactly as upstream.
     if (option.empty() || option[0] == '_') return false;
     if (!started_ || !session_) return false;
-    if (!RIME_API_AVAILABLE(api_, config_open) || !RIME_API_AVAILABLE(api_, config_list_size) ||
-        !RIME_API_AVAILABLE(api_, config_get_cstring) || !RIME_API_AVAILABLE(api_, config_close)) return false;
-    if (!saveOptionsLoaded_) {
-        // Switcher owns the .default schema, not the active input schema. Its
-        // restore whitelist therefore comes only from the deployed default config.
-        RimeConfig config{};
-        if (!api_->config_open("default", &config)) return false;
-        ScopeExit cleanup([&] { api_->config_close(&config); });
-        saveOptions_.clear();
-        const auto count = api_->config_list_size(&config, "switcher/save_options");
-        for (size_t i = 0; i < count; ++i) {
-            auto name = safe(api_->config_get_cstring(&config, ("switcher/save_options/@" + std::to_string(i)).c_str()));
-            if (!name.empty()) saveOptions_.insert(name);
-        }
-        saveOptionsLoaded_ = true;
-    }
+    loadSaveOptions();
     return saveOptions_.count(option) != 0;
+}
+bool Engine::flushUserConfig(RimeConfig& config) {
+    if (user_.empty()) return false;
+    std::string yaml;
+    if (!serializeConfigYaml(api_, &config, yaml)) {
+        logSaveOptionFlushFailure("serialize");
+        return false;
+    }
+    if (!writeFileAtomically(std::filesystem::path(user_) / "user.yaml", yaml)) {
+        logSaveOptionFlushFailure("write");
+        return false;
+    }
+    saveOptionFlushFailureLogged_ = false;
+    return true;
+}
+void Engine::logSaveOptionFlushFailure(const char* stage) {
+#ifdef __ANDROID__
+    if (saveOptionFlushFailureLogged_) return;
+    saveOptionFlushFailureLogged_ = true;
+    __android_log_print(ANDROID_LOG_WARN, "DirectRime", "save_options flush failed during %s", stage);
+#else
+    (void)stage;
+#endif
+}
+void Engine::clearSaveOptionTracking() {
+    userOptionCacheLoaded_ = false;
+    userOptionCache_.clear();
+    saveOptionFlushFailureLogged_ = false;
+    std::lock_guard<std::mutex> lock(optionNotificationMutex_);
+    pendingOptionNotifications_.clear();
+}
+void Engine::primeUserOptionCache() {
+    owner();
+    if (userOptionCacheLoaded_) return;
+    // Never re-prime from mutable memory after a failed flush: the cache is the last
+    // known persisted state, not a mirror of the dirty in-memory ConfigData.
+    userOptionCache_.clear();
+    if (!RIME_API_AVAILABLE(api_, user_config_open) || !RIME_API_AVAILABLE(api_, config_get_bool) ||
+        !RIME_API_AVAILABLE(api_, config_close)) return;
+    loadSaveOptions();
+    if (!saveOptionsLoaded_) return;
+    RimeConfig config{};
+    if (!api_->user_config_open("user", &config)) return;
+    ScopeExit cleanup([&] { api_->config_close(&config); });
+    for (const auto& option : saveOptions_) {
+        Bool stored = false;
+        if (api_->config_get_bool(&config, ("var/option/" + option).c_str(), &stored))
+            userOptionCache_[option] = stored != 0;
+        else
+            userOptionCache_[option] = std::nullopt;
+    }
+    userOptionCacheLoaded_ = true;
+}
+void Engine::flushNotifiedSaveOptions() {
+    owner();
+    std::set<std::string> pending;
+    {
+        std::lock_guard<std::mutex> lock(optionNotificationMutex_);
+        pending.swap(pendingOptionNotifications_);
+    }
+    if (pending.empty() || !session_) return;
+    const auto requeue = [&](const std::set<std::string>& options) {
+        if (options.empty()) return;
+        std::lock_guard<std::mutex> lock(optionNotificationMutex_);
+        pendingOptionNotifications_.insert(options.begin(), options.end());
+    };
+    const bool primedDuringCall = !userOptionCacheLoaded_;
+    if (!userOptionCacheLoaded_) primeUserOptionCache();
+    if (!userOptionCacheLoaded_) { requeue(pending); return; }
+    if (!RIME_API_AVAILABLE(api_, user_config_open) || !RIME_API_AVAILABLE(api_, config_get_bool) ||
+        !RIME_API_AVAILABLE(api_, config_close)) { requeue(pending); return; }
+    RimeConfig config{};
+    if (!api_->user_config_open("user", &config)) { requeue(pending); return; }
+    ScopeExit cleanup([&] { api_->config_close(&config); });
+    std::set<std::string> changed;
+    std::map<std::string, std::optional<bool>> currentValues;
+    for (const auto& option : pending) {
+        if (!saveableOption(option)) continue;
+        Bool stored = false;
+        std::optional<bool> current;
+        if (api_->config_get_bool(&config, ("var/option/" + option).c_str(), &stored)) current = stored != 0;
+        currentValues[option] = current;
+        const auto remembered = userOptionCache_.find(option);
+        const auto persisted = remembered == userOptionCache_.end() ? std::nullopt : remembered->second;
+        // If the baseline could only be established now, it may already include a dirty
+        // in-memory write. Converge once by treating this batch as changed; otherwise the
+        // delayed prime would mistake that write for persisted state and drop it.
+        if (persisted != current || primedDuringCall) changed.insert(option);
+    }
+    // Only a mutation of librime's in-memory user config justifies serializing it.
+    // Context-only changes leave the cache unchanged, so they neither persist runtime
+    // state nor rewrite user.yaml.
+    if (changed.empty()) return;
+    if (flushUserConfig(config)) {
+        for (const auto& option : changed) userOptionCache_[option] = currentValues[option];
+    } else {
+        // When this call established the baseline from already-dirty memory, a failed write
+        // must reset that baseline to unknown; otherwise the dirty value would compare equal
+        // on retry and the requeued write would be consumed without ever reaching disk.
+        if (primedDuringCall) {
+            for (const auto& option : changed) userOptionCache_[option] = std::nullopt;
+        }
+        // A transient open/write failure must not erase the only evidence that the
+        // in-memory preference is newer than user.yaml. Retry on the next input boundary.
+        requeue(changed);
+    }
 }
 void Engine::rememberOption(const std::string& option, bool value) {
     // librime restores config var/option/<name> when a session starts; without this
@@ -1024,7 +1553,18 @@ void Engine::rememberOption(const std::string& option, bool value) {
     RimeConfig config{};
     if (!api_->user_config_open("user", &config)) return;
     ScopeExit cleanup([&] { api_->config_close(&config); });
-    api_->config_set_bool(&config, ("var/option/" + option).c_str(), value);
+    if (!api_->config_set_bool(&config, ("var/option/" + option).c_str(), value)) return;
+    // Closing this handle is not a save while a reused live session still holds librime's
+    // shared user ConfigData. Persist through the public tree immediately; failures leave
+    // the existing file untouched rather than replacing it with a partial interpretation.
+    if (flushUserConfig(config)) {
+        if (userOptionCacheLoaded_) userOptionCache_[option] = value;
+        std::lock_guard<std::mutex> lock(optionNotificationMutex_);
+        pendingOptionNotifications_.erase(option);
+    } else {
+        std::lock_guard<std::mutex> lock(optionNotificationMutex_);
+        pendingOptionNotifications_.insert(option);
+    }
 }
 namespace {
 RimeLeversApi* levers(RimeApi* api) {
@@ -1191,6 +1731,7 @@ bool Engine::selectInputType(const std::string& schema, const std::string& optio
         live = api_->get_current_schema(session_, running, sizeof(running)) && schema == running;
     }
     if (live) {
+        clearStroke();
         // Even an unavailable prism option must turn off; filtering the menu must not make
         // a generic set_option(true)/get_option(true) pair look like an exclusive switch.
         RimeConfig config{};
@@ -1251,6 +1792,7 @@ bool Engine::selectSchemas(const std::vector<std::string>& ids) {
     std::vector<const char*> values;
     for (const auto& id : ids) values.push_back(id.c_str());
     const bool ok = api->select_schemas(settings, values.data(), values.size()) && api->save_settings(custom);
+    if (ok) clearStroke();
     return ok;
 }
 bool Engine::sync() {
@@ -1309,6 +1851,18 @@ std::vector<std::string> Engine::candidates(int64_t generation, int offset, int 
     owner();
     std::vector<std::string> result;
     if (gate(generation) != Ready || offset < 0 || limit <= 0 || limit > 256) return result;
+    if (!strokeSequence_.empty()) {
+        // Only snapshot() may change the published root identity; do not silently return raw items.
+        if (!strokeAvailable_ || !strokeRootMatches()) return result;
+        rebuildStrokeView();
+        const auto start = std::min(static_cast<size_t>(offset), strokeView_.size());
+        const auto end = std::min(start + static_cast<size_t>(limit), strokeView_.size());
+        for (size_t i = start; i < end; ++i) {
+            result.push_back(strokeView_[i].text);
+            result.push_back(strokeView_[i].comment);
+        }
+        return result;
+    }
     RimeCandidateListIterator iter{};
     if (!api_->candidate_list_from_index(session_, &iter, offset)) return result;
     bool canEnd = true;

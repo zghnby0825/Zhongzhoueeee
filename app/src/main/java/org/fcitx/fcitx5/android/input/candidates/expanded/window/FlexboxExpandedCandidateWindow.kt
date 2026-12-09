@@ -12,7 +12,6 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.flexbox.AlignItems
 import com.google.android.flexbox.FlexboxLayoutManager
 import com.google.android.flexbox.JustifyContent
-import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.input.candidates.CandidateViewHolder
 import org.fcitx.fcitx5.android.input.candidates.expanded.ExpandedCandidateLayout
 import org.fcitx.fcitx5.android.input.candidates.expanded.PagingCandidateViewAdapter
@@ -31,9 +30,8 @@ class FlexboxExpandedCandidateWindow :
                     itemView.apply {
                         minimumWidth = dp(40)
                         setPaddingDp(10, 0, 10, 0)
-                        layoutParams = FlexboxLayoutManager.LayoutParams(
-                            wrapContent, resources.getDimensionPixelSize(R.dimen.expanded_candidate_row_height)
-                        ).apply { flexGrow = 1f }
+                        layoutParams = FlexboxLayoutManager.LayoutParams(wrapContent, dp(40))
+                            .apply { flexGrow = 1f }
                     }
                 }
             }

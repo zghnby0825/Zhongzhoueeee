@@ -6,13 +6,25 @@ package org.fcitx.fcitx5.android.input.keyboard
 
 enum class AuxBarPosition { Top, Bottom, Left, Right, AbovePreedit }
 
+/** Layout-owned candidate filtering; unrecognized/old values always fall back to pinyin. */
+enum class CandidateFilterMode(val value: String) {
+    PINYIN("pinyin"), STROKE("stroke");
+
+    companion object {
+        fun fromValue(value: String?): CandidateFilterMode =
+            entries.firstOrNull { it.value == value } ?: PINYIN
+    }
+}
+
 data class AuxBarConfig(
     val position: AuxBarPosition,
     val sizePercent: Float,
     /** 纵向（左/右）音节栏同时可见的音节数；默认 6.5（露出半个以提示可滚动）。 */
     val tabVisibleCount: Float = DEFAULT_TAB_VISIBLE_COUNT,
     /** 有编码时，是否在音节下方固定显示自定义辅助按键的最后一个。 */
-    val pinLastKey: Boolean = false
+    val pinLastKey: Boolean = false,
+    /** 筛选方式独立保存在所属子布局的 __meta__.candidate_filter_mode。 */
+    val filterMode: CandidateFilterMode = CandidateFilterMode.PINYIN
 ) {
     companion object {
         const val DEFAULT_TAB_VISIBLE_COUNT = 6.5f

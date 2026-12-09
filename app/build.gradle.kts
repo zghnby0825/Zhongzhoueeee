@@ -166,6 +166,13 @@ run {
             from(rootProject.file("native/rime-data"))
             from(rootProject.file("native/rime-prelude")) { include("key_bindings.yaml", "punctuation.yaml", "symbols.yaml") }
         }
+        into("bundled/stroke-licenses") {
+            from(rootProject.file("tools/stroke-data")) { include("NOTICE.md", "manifest.json") }
+            from(rootProject.file("tools/stroke-data/sources")) {
+                include("LICENSE.rime-stroke", "COPYING.GPL-3.0", "stroke-order.tsv")
+            }
+            from(rootProject.file("LICENSE")) { rename { "COPYING.project" } }
+        }
         into("usr/share/opencc") { from(rootProject.file("native/rime-sdk/opencc/data")) }
         from(rootProject.file("native/rime-sdk/sdk-manifest.json")) {
             into("bundled")

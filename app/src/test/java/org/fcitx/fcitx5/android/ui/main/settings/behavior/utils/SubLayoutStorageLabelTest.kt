@@ -79,7 +79,13 @@ class SubLayoutStorageLabelTest {
         assertEquals("rime:$id:__variant__:split", manager.addVariantLayout("rime", storage, LayoutVariant.Split))
         val json = Json.parseToJsonElement(manager.exportCurrentJsonCompact()) as JsonObject
         val layout = json["rime"] as JsonObject
-        assertEquals(setOf("default", "__variant__:split"), (layout[id] as JsonObject).keys)
+        val schema = layout[id] as JsonObject
+        assertEquals(setOf("default", "__variant__:split", "__meta__"), schema.keys)
+        // New sub-layouts copy the effective mode; ordinary/split share owner metadata.
+        assertEquals(
+            Json.parseToJsonElement("""{"candidate_filter_mode":"pinyin"}"""),
+            schema["__meta__"]
+        )
         assertFalse(layout.containsKey(label))
     }
 

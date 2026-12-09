@@ -48,7 +48,8 @@ class TextKeyboard private constructor(
     theme,
     initialLayoutState::getLayout,
     { initialLayoutState.auxBarConfig },
-    initialLayoutState::getAuxBarKeyDefs
+    initialLayoutState::getAuxBarKeyDefs,
+    candidateFilterSourceProvider = { initialLayoutState.candidateFilterSource }
 ) {
     /**
      * @param initialIme the input method this keyboard renders for. Previews pass their own
@@ -76,6 +77,8 @@ class TextKeyboard private constructor(
     /** This keyboard's layout state, also readable while its constructor is still running. */
     private val layoutState: TextKeyboardLayoutState
         get() = ownLayoutState ?: constructingLayoutState
+
+    override val supportsStrokeGesture: Boolean get() = !isPreview
 
     enum class CapsState { None, Once, Lock }
 
@@ -1013,6 +1016,39 @@ class TextKeyboard private constructor(
             val variant = state.variant
             val json = textLayoutJson
 
+            fun setAuxSource(
+                base: String,
+                container: JsonElement?,
+                owner: JsonElement?,
+                rowsElement: JsonElement? = owner,
+                parent: JsonElement? = null,
+                useSubModes: Boolean = true,
+                filterSourceOverride: CandidateFilterSource? = null
+            ) {
+                // Mode inheritance is independent from aux_bar and from the selected rows.
+                val modeOwner = if (useSubModes) candidateFilterOwnerOf(container,
+                    subModeCandidates(subModeLabel, schemaId, subModeName)) else container
+                val profile = AppPrefs.getInstance().keyboard.textKeyboardLayoutProfile.getValue()
+                val source = filterSourceOverride
+                    ?: candidateFilterSourceOf(profile, base, container, modeOwner, parent)
+                val mode = source.mode
+                state.candidateFilterSource = source
+                // Preserve legacy aux/key fallbacks without turning explicit none/null back on.
+                val auxOwners = listOf(modeOwner, owner, rowsElement, container, parent).distinct()
+                val disabledAt = auxOwners.indexOfFirst { element ->
+                    val meta = (element as? JsonObject)?.get("__meta__") as? JsonObject
+                    meta?.containsKey("aux_bar") == true &&
+                        (meta["aux_bar"] is kotlinx.serialization.json.JsonNull ||
+                            ((meta["aux_bar"] as? JsonObject)?.get("position") as? JsonPrimitive)?.content == "none")
+                }
+                val fallbacks = if (disabledAt >= 0) auxOwners.take(disabledAt) else auxOwners
+                state.auxBarConfig = fallbacks.firstNotNullOfOrNull(::parseAuxBarConfig)?.copy(filterMode = mode)
+                state.auxBarKeys = fallbacks.firstNotNullOfOrNull {
+                    parseAuxBarKeys(it).takeIf { keys -> keys.isNotEmpty() }
+                }.orEmpty()
+            }
+            state.candidateFilterSource = CandidateFilterSource()
+
             fun auxBarElement(layoutElement: JsonElement?): JsonElement? =
                 LayoutVariantResolver.resolveAuxBarElement(
                     layoutElement,
@@ -1051,14 +1087,8 @@ class TextKeyboard private constructor(
                                 ?: parseLayoutHeightPercentOverride(json[baseName])
                         }
                         val auxElement = auxBarElement(forcedElement)
-                        state.auxBarConfig = parseAuxBarConfig(auxElement)
-                            ?: parseAuxBarConfig(rowsElement)
-                            ?: parseAuxBarConfig(forcedElement)
-                            ?: parseAuxBarConfig(json[baseName])
-                        state.auxBarKeys = parseAuxBarKeys(auxElement)
-                            .ifEmpty { parseAuxBarKeys(rowsElement) }
-                            .ifEmpty { parseAuxBarKeys(forcedElement) }
-                            .ifEmpty { parseAuxBarKeys(json[baseName]) }
+                        setAuxSource(forced, forcedElement, auxElement, rowsElement, json[baseName],
+                            useSubModes = forcedSub.isEmpty())
                         return cachedKeyDefLayouts.getOrPut(cacheKey) {
                             forcedRows.map { rowElement ->
                                 LayoutJsonUtils.parseKeyJsonArray(rowElement.jsonArray, showLangSwitch)
@@ -1100,8 +1130,7 @@ class TextKeyboard private constructor(
                             val rows = findLayoutElementByKey(json, key) ?: continue
                             resolvedLayoutHeightPercentOverride =
                                 parseLayoutHeightPercentOverride(element)
-                            state.auxBarConfig = parseAuxBarConfig(element)
-                            state.auxBarKeys = parseAuxBarKeys(element)
+                            setAuxSource("password:$key", element, element, useSubModes = false)
                             val cacheKey = "${cacheKeyPrefix()}pwd:$key:${variant.name}:$showLangSwitch:$lastRawModified:legacyUp=$legacyTargetIsUp"
                             val keys = cachedKeyDefLayouts.getOrPut(cacheKey) {
                                 rows.map { rowElement ->
@@ -1127,9 +1156,13 @@ class TextKeyboard private constructor(
                 resolvedLayoutHeightPercentOverride = null
                 state.auxBarConfig = null
                 state.auxBarKeys = emptyList()
+                state.candidateFilterSource = CandidateFilterSource()
                 return getDefaultLayout(showLangSwitch)
             }
 
+            // Only an explicit IME/sub-layout field survives a row fallback. Missing fields
+            // must use the layout that actually supplies the fallback rows.
+            var metadataOnlyFilterSource: CandidateFilterSource? = null
             if (imeName != null) {
                 if (json != null) {
                     // Try uniqueName first, then displayName
@@ -1160,14 +1193,10 @@ class TextKeyboard private constructor(
                                 parseLayoutHeightPercentOverride(rowsElement)
                                     ?: parseLayoutHeightPercentOverride(imeLayoutElement)
                             val auxElement = auxBarElement(imeLayoutElement)
-                            state.auxBarConfig =
-                                parseAuxBarConfig(auxElement)
-                                    ?: parseAuxBarConfig(rowsElement)
-                                    ?: parseAuxBarConfig(imeLayoutElement)
-                            state.auxBarKeys =
-                                parseAuxBarKeys(auxElement)
-                                    .ifEmpty { parseAuxBarKeys(rowsElement) }
-                                    .ifEmpty { parseAuxBarKeys(imeLayoutElement) }
+                            setAuxSource(
+                                if (json[layoutKey] === imeLayoutElement) layoutKey else ime.displayName,
+                                imeLayoutElement, auxElement, rowsElement
+                            )
                             // Use a cache key that includes submode and showLangSwitch for proper caching
                             // Include showLangSwitch in cache key so layout is re-created when setting changes
                             val cacheSubMode = matchedSubModeKey ?: "default"
@@ -1187,6 +1216,16 @@ class TextKeyboard private constructor(
                                 }
                             }
                         }
+                        val modeOwner = candidateFilterOwnerOf(imeLayoutElement,
+                            subModeCandidates(subModeLabel, schemaId, subModeName))
+                        if (LayoutJsonUtils.hasCandidateFilterMode(modeOwner) ||
+                            LayoutJsonUtils.hasCandidateFilterMode(imeLayoutElement)) {
+                            metadataOnlyFilterSource = candidateFilterSourceOf(
+                                AppPrefs.getInstance().keyboard.textKeyboardLayoutProfile.getValue(),
+                                if (json[layoutKey] === imeLayoutElement) layoutKey else ime.displayName,
+                                imeLayoutElement, modeOwner
+                            )
+                        }
                     }
 
                     // Fallback to global "default" layout
@@ -1201,12 +1240,8 @@ class TextKeyboard private constructor(
                         resolvedLayoutHeightPercentOverride = parseLayoutHeightPercentOverride(rowsElement)
                             ?: parseLayoutHeightPercentOverride(layoutElement)
                         val auxElement = auxBarElement(layoutElement)
-                        state.auxBarConfig = parseAuxBarConfig(auxElement)
-                            ?: parseAuxBarConfig(rowsElement)
-                            ?: parseAuxBarConfig(layoutElement)
-                        state.auxBarKeys = parseAuxBarKeys(auxElement)
-                            .ifEmpty { parseAuxBarKeys(rowsElement) }
-                            .ifEmpty { parseAuxBarKeys(layoutElement) }
+                        setAuxSource("default", layoutElement, auxElement, rowsElement,
+                            filterSourceOverride = metadataOnlyFilterSource)
                         val layoutArray = parseLayoutArray(rowsElement)
                         if (layoutArray != null) {
                             val cacheKey = "${cacheKeyPrefix()}default:${variant.name}:$showLangSwitch:$lastRawModified:legacyUp=$legacyTargetIsUp"
@@ -1228,6 +1263,7 @@ class TextKeyboard private constructor(
             resolvedLayoutHeightPercentOverride = null
             state.auxBarConfig = null
             state.auxBarKeys = emptyList()
+            state.candidateFilterSource = metadataOnlyFilterSource ?: CandidateFilterSource()
             return getDefaultLayout(showLangSwitch)
         }
 
@@ -1425,7 +1461,7 @@ class TextKeyboard private constructor(
 
     private var capsState: CapsState = CapsState.None
 
-    private fun isDisplayCapsOn(): Boolean {
+    internal fun isDisplayCapsOn(): Boolean {
         return capsState != CapsState.None || isSimulatedCapsLockOn()
     }
 

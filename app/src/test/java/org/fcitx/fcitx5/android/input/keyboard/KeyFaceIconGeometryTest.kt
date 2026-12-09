@@ -118,7 +118,7 @@ class KeyFaceIconGeometryTest {
     @Test fun pairInAnEdgeKeyRestoresTheFullLabelWhenOnlyItsTouchTargetWouldFit() = withIcons {
         ThemeManager.prefs.wideKeyFaceIcons.setValue(false)
         val key = AltTextKeyView(context, ThemePreset.PixelLight,
-            KeyDef.Appearance.AltText("W E", "1", "W E", 23f), letterIconPair = pair,
+            KeyDef.Appearance.AltText("W E", "1", "W E", 23f), letterIconSlots = pair.toList(),
             canWidenIconSlot = false)
         key.layoutMarginLeft = 0.5f
         layout(key, 2 * (128 + 2 * key.hMargin))
@@ -140,7 +140,7 @@ class KeyFaceIconGeometryTest {
     @Test fun remeasuringAtTheSameSizePicksUpNewContentsOfTheSameNamedTheme() = withIcons {
         val original = IconThemeManager.activeTheme
         val key = AltTextKeyView(context, ThemePreset.PixelLight,
-            KeyDef.Appearance.AltText("W E", "1", "W E", 23f), letterIconPair = pair)
+            KeyDef.Appearance.AltText("W E", "1", "W E", 23f), letterIconSlots = pair.toList())
         val width = 128 + 2 * key.hMargin
         layout(key, width)
         assertEquals(View.VISIBLE, key.img.visibility)

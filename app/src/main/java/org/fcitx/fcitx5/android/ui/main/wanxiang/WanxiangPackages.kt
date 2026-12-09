@@ -33,7 +33,7 @@ internal data class WanxiangSelection(
         val dictionary = if (scheme == Scheme.PRO) "pro-$variant-dicts.zip" else "$variant-dicts.zip"
         fun url(kind: WanxiangPackage.Kind, name: String): String = when (source) {
             Source.GITHUB -> when (kind) {
-                WanxiangPackage.Kind.MODEL -> "https://github.com/amzxyz/RIME-LMDG/releases/download/LTS/$name"
+                WanxiangPackage.Kind.MODEL -> "https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/$name"
                 WanxiangPackage.Kind.SCHEME -> if (channel == Channel.STABLE)
                     "https://github.com/amzxyz/rime-wanxiang/releases/latest/download/$name"
                 else "https://github.com/amzxyz/rime-wanxiang/releases/download/dict-nightly/$name"

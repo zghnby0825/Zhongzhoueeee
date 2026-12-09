@@ -5,6 +5,8 @@
 
 package org.fcitx.fcitx5.android.ui.main.settings.theme
 
+import org.fcitx.fcitx5.android.data.theme.barBackgroundDrawable
+
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -664,11 +666,11 @@ class KeyboardPreviewUi(override val ctx: Context, val theme: Theme) : Ui {
     private fun rebuildToolbarPreview(theme: Theme) {
         val config = ConfigProviders.readButtonsLayoutConfig<ButtonsLayoutConfig>()?.value
             ?: ButtonsLayoutConfig.default()
-        val menuButton = ToolButton(ctx, R.drawable.ic_baseline_more_horiz_24, theme).apply {
+        val menuButton = ToolButton(ctx, R.drawable.ic_baseline_more_horiz_24, theme, barStyle = true).apply {
             id = View.generateViewId()
             isEnabled = false
         }
-        val hideButton = ToolButton(ctx, R.drawable.ic_baseline_arrow_drop_down_24, theme).apply {
+        val hideButton = ToolButton(ctx, R.drawable.ic_baseline_arrow_drop_down_24, theme, barStyle = true).apply {
             id = View.generateViewId()
             isEnabled = false
         }
@@ -690,7 +692,7 @@ class KeyboardPreviewUi(override val ctx: Context, val theme: Theme) : Ui {
         }
 
         fakeKawaiiBar.removeAllViews()
-        fakeKawaiiBar.backgroundColor = if (keyBorder) Color.TRANSPARENT else theme.barColor
+        fakeKawaiiBar.background = theme.barBackgroundDrawable(ctx, keyBorder)
         fakeKawaiiBar.updateLayoutParams<ConstraintLayout.LayoutParams> {
             height = barHeight
         }
@@ -760,7 +762,7 @@ class KeyboardPreviewUi(override val ctx: Context, val theme: Theme) : Ui {
                 button.setIconFromDrawable(iconInfo.drawable, tintWithTheme = iconInfo.tintWithTheme)
                 true
             } else {
-                IconThemeManager.resolveIcon(iconThemeSlot)?.let {
+                IconThemeManager.resolveIconText(iconThemeSlot)?.let {
                     button.setText(it)
                     true
                 } ?: false

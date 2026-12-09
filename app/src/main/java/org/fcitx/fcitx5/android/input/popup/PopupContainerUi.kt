@@ -6,14 +6,17 @@ package org.fcitx.fcitx5.android.input.popup
 
 import android.content.Context
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.view.View
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.input.keyboard.KeyAction
+import splitties.dimensions.dp
 import splitties.views.dsl.core.Ui
 import kotlin.math.roundToInt
 
 abstract class PopupContainerUi(
-    override val ctx: Context,
+    final override val ctx: Context,
     val theme: Theme,
     val outerBounds: Rect,
     val triggerBounds: Rect,
@@ -35,20 +38,41 @@ abstract class PopupContainerUi(
      */
     abstract val offsetY: Int
 
-    fun calcInitialFocusedColumn(
-        columnCount: Int,
-        columnWidth: Int,
-        outerBounds: Rect,
-        triggerBounds: Rect
-    ): Int {
-        // assume trigger bounds inside outer bounds
-        val leftSpace = triggerBounds.left - outerBounds.left
-        val rightSpace = outerBounds.right - triggerBounds.right
-        var col = (columnCount - 1) / 2
-        while (columnWidth * col > leftSpace) col--
-        while (columnWidth * (columnCount - col - 1) > rightSpace) col++
-        return col.coerceIn(0, columnCount - 1)
+    protected val cardGap = ctx.dp(7)
+    protected val optionHeight = ctx.dp(48)
+
+    protected fun columnWidth(columnCount: Int): Int =
+        minOf(triggerBounds.width().coerceIn(ctx.dp(40), ctx.dp(64)),
+            (outerBounds.width() / columnCount).coerceAtLeast(1))
+
+    protected fun initialColumn(columnCount: Int, width: Int): Int {
+        val firstCenter = outerBounds.left + width / 2
+        val lastCenter = outerBounds.right - (columnCount * width - width / 2)
+        val min = ((triggerBounds.centerX() - lastCenter + width - 1) / width).coerceIn(0, columnCount - 1)
+        val max = ((triggerBounds.centerX() - firstCenter) / width).coerceIn(min, columnCount - 1)
+        return ((columnCount - 1) / 2).coerceIn(min, max)
     }
+
+    protected fun cardOffsetX(columnCount: Int, width: Int, focus: Int): Int =
+        (triggerBounds.centerX() - width / 2 - width * focus)
+            .coerceIn(outerBounds.left, (outerBounds.right - columnCount * width).coerceAtLeast(outerBounds.left)) -
+            triggerBounds.left
+
+    protected fun View.styleCard() {
+        background = GradientDrawable().apply {
+            setColor(theme.popupBackgroundColor)
+            cornerRadius = ctx.dp(14f)
+        }
+        elevation = ctx.dp(4f)
+    }
+
+    protected fun optionHighlight() = InsetDrawable(
+        GradientDrawable().apply {
+            setColor(theme.accentKeyBackgroundColor)
+            cornerRadius = ctx.dp(10f)
+        },
+        ctx.dp(3)
+    )
 
     /**
      * column order priority: center, right, left. eg.

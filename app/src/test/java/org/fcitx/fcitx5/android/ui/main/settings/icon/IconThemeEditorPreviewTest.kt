@@ -3,6 +3,10 @@ package org.fcitx.fcitx5.android.ui.main.settings.icon
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import android.graphics.drawable.BitmapDrawable
 import android.view.View
 import android.view.ViewGroup
@@ -13,6 +17,7 @@ import androidx.appcompat.app.AlertDialog
 import org.fcitx.fcitx5.android.FcitxApplication
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.prefs.SettingsUiPreferences
+import org.fcitx.fcitx5.android.utils.settingsColor
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.editor.EditorApplicationShadow
 import org.junit.After
 import org.junit.Assert.*
@@ -42,6 +47,36 @@ class IconThemeEditorPreviewTest {
         </svg>
     """.trimIndent()
     private val brokenSvg = "svg:\n<?xml version=\"1.0\"?>\n<svg><path d=\"" + "M0 0 ".repeat(500)
+
+    private fun png(): String {
+        val bitmap = Bitmap.createBitmap(8, 4, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val output = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+        bitmap.recycle()
+        return "data:image/png;base64," + Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+    }
+
+    @Test fun inlinePngThumbnailsKeepColorAndRespectTintInLightAndDark() {
+        for (dark in listOf(false, true)) {
+            val ctx = context(dark)
+            for (raw in listOf(png(), png().replace(";base64", ";tint=1;base64"))) {
+                val ui = SlotRowUi(ctx)
+                ui.bind("keys.space", raw, 0)
+                val (image, summary) = customViews(ui)
+                assertEquals(View.VISIBLE, image.visibility)
+                assertEquals(View.GONE, summary.visibility)
+                val preview = requireNotNull(image.drawable)
+                val rendered = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+                preview.setBounds(0, 0, 24, 24)
+                preview.draw(Canvas(rendered))
+                val expected = if (raw.contains("tint=1"))
+                    ctx.settingsColor(android.R.attr.textColorPrimary) else Color.RED
+                assertEquals(expected, rendered.getPixel(12, 12))
+                assertEquals("PNG", SlotRowUi.previewSummary(raw))
+                measure(ui.root)
+            }
+        }
+    }
 
     private fun context(dark: Boolean = false): Context {
         val app = RuntimeEnvironment.getApplication()
@@ -146,7 +181,7 @@ class IconThemeEditorPreviewTest {
         try {
             val icons = ReflectionHelpers.getField<MutableMap<String, String>>(activity, "mutableIcons")
             val slot = "toolbar.more"
-            for (raw in listOf("svg:\n\uFEFF<?xml version=\"1.0\"?>\n$svg", brokenSvg)) {
+            for (raw in listOf("svg:\n\uFEFF<?xml version=\"1.0\"?>\n$svg", brokenSvg, png(), "data:image/png;base64,broken")) {
                 icons[slot] = raw
                 IconThemeEditorActivity::class.java.getDeclaredMethod("showIconSelector", String::class.java).apply {
                     isAccessible = true
@@ -155,7 +190,7 @@ class IconThemeEditorPreviewTest {
                 val views = descendants(dialog.window!!.decorView)
                 assertEquals("", views.filterIsInstance<EditText>().single().text.toString())
                 assertTrue(views.filterIsInstance<TextView>().none {
-                    it.text.contains("<svg") || it.text.contains("<?xml") || it.text.contains("<path")
+                    it.text.contains("<svg") || it.text.contains("<?xml") || it.text.contains("<path") || it.text.contains("data:image")
                 })
                 views.filterIsInstance<TextView>().single {
                     it.isClickable && it.text.toString() == activity.getString(android.R.string.ok)

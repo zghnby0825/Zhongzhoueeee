@@ -22,6 +22,17 @@ import java.util.UUID
 class WanxiangExtraDictionariesTest {
     @get:Rule val temp = TemporaryFolder()
     private fun put(root: File, path: String, value: String) = File(root, path).apply { parentFile!!.mkdirs(); writeText(value) }
+
+    @Test fun catalogWithTheMissingUpstreamSeparatorKeepsAllSevenEntries() {
+        val catalog = checkNotNull(javaClass.getResource("/wanxiang/extra-dicts-2026-12-04.txt")).readText()
+        val expected = listOf("shici", "wuzhong", "huaxue", "yaopin", "yixue", "fangyan", "taifeng")
+        for (data in listOf(catalog, catalog.replace("\n", "\r\n"))) {
+            val entries = WanxiangExtraDictionaries.parse(data)
+            assertEquals(expected, entries.map { it.id })
+            assertEquals(listOf("国内方言词库", "台风词库"), entries.takeLast(2).map { it.name })
+        }
+    }
+
     @Test fun catalogRejectsDuplicateOrEscapingIdsRatherThanTreatingThemAsUrls() {
         val valid = WanxiangExtraDictionaries.parse("[{\"id\":\"medical\",\"name\":\"医学\"}]")
         assertEquals("medical", valid.single().id)

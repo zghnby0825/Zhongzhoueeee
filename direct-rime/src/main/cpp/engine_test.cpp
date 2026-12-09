@@ -11,7 +11,9 @@
 #include <fstream>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <random>
+#include <sstream>
 
 using namespace direct_rime;
 #define CHECK(condition) do { if (!(condition)) throw std::runtime_error(#condition); } while (0)
@@ -43,13 +45,30 @@ private:
     std::filesystem::path path_;
 };
 
+struct FakeConfigNode {
+    enum class Type { Null, Scalar, List, Map };
+    Type type = Type::Null;
+    std::string scalar;
+    std::vector<std::shared_ptr<FakeConfigNode>> list;
+    std::map<std::string, std::shared_ptr<FakeConfigNode>> map;
+};
+using FakeConfigNodePtr = std::shared_ptr<FakeConfigNode>;
+FakeConfigNodePtr fakeConfigNode(FakeConfigNode::Type type, const std::string& scalar = {}) {
+    auto node = std::make_shared<FakeConfigNode>();
+    node->type = type;
+    node->scalar = scalar;
+    return node;
+}
+
 struct Fake {
     bool maintenance = false, exists = true, hasSchema = true, failDeploy = false, failLaunch = false, noLearning = false;
     bool ascii = false, fixSchemaListOrder = false;
+    bool internalSaveOptionOnNextKey = false, runtimeOptionOnNextKey = false;
+    int userConfigOpenFailures = 0;
     // Mirrors default.yaml's switcher/save_options and the user config it writes.
     std::vector<std::string> saveOptions{"ascii_punct", "s2t"};
     std::map<std::string, bool> savedOptions;
-    int userConfigOpens = 0, schemaPreferenceReads = 0;
+    int userConfigOpens = 0, userConfigWrites = 0, schemaPreferenceReads = 0;
     std::string preferredSchema;
     int keys = 0, mask = 0, created = 0, destroyed = 0, freedCommit = 0;
     int setups = 0, initialized = 0, finalized = 0, selected = -1, freedTabs = 0, freedCodes = 0;
@@ -88,6 +107,10 @@ struct Fake {
     bool highlightFails = false, editorBindingsPresent = true;
     std::vector<std::string> processors, editorBindingOrder;
     std::map<std::string, std::string> schemaValues, editorBindings;
+    // Distinct handles let the fake model the public user-config tree independently
+    // from default.yaml/schema fixtures, just as librime shares one user ConfigData.
+    int defaultConfigHandle = 0, userConfigHandle = 0, schemaConfigHandle = 0;
+    FakeConfigNodePtr userConfigRoot;
 } f;
 std::string algebraPath() { return "build/dictionaries/" + f.dictionary + "/algebra"; }
 bool fakeHasMap(const std::string& path) {
@@ -136,6 +159,87 @@ bool fakeHasList(const std::string& path) {
     return (path == "input_types/options" && f.inputTypesPresent) ||
            (path == "input_types/enabled" && f.enabledPresent) ||
            (path == "translator/prisms" && f.prismsListSet);
+}
+struct FakeConfigIteration {
+    std::vector<std::pair<std::string, std::string>> entries;
+    std::string key, path;
+};
+std::vector<std::string> fakePathSegments(const std::string& path) {
+    std::vector<std::string> segments;
+    size_t begin = path.find_first_not_of('/');
+    if (begin == std::string::npos) return segments;
+    while (begin < path.size()) {
+        const size_t end = path.find('/', begin);
+        segments.push_back(path.substr(begin, end == std::string::npos ? end : end - begin));
+        if (end == std::string::npos) break;
+        begin = end + 1;
+    }
+    return segments;
+}
+bool fakeListReference(const std::string& key) {
+    if (key.size() < 2 || key[0] != '@') return false;
+    const char second = key[1];
+    return (second >= '0' && second <= '9') || (second >= 'a' && second <= 'z') ||
+           (second >= 'A' && second <= 'Z');
+}
+std::string fakeJoinPath(const std::string& parent, const std::string& key) {
+    if (parent.empty() || parent == "/") return key;
+    return parent + "/" + key;
+}
+FakeConfigNodePtr fakeUserNode(const std::string& path) {
+    auto node = f.userConfigRoot;
+    if (!node) return nullptr;
+    if (path.empty() || path == "/") return node;
+    for (const auto& segment : fakePathSegments(path)) {
+        if (!node) return nullptr;
+        if (fakeListReference(segment)) {
+            if (node->type != FakeConfigNode::Type::List) return nullptr;
+            char* end = nullptr;
+            const auto index = std::strtoul(segment.c_str() + 1, &end, 10);
+            if (!end || *end != '\0' || index >= node->list.size()) return nullptr;
+            node = node->list[index];
+            continue;
+        }
+        if (node->type != FakeConfigNode::Type::Map) return nullptr;
+        const auto child = node->map.find(segment);
+        if (child == node->map.end()) return nullptr;
+        node = child->second;
+    }
+    return node;
+}
+bool fakeSetUserScalar(const std::string& path, const std::string& scalar) {
+    if (!f.userConfigRoot) f.userConfigRoot = fakeConfigNode(FakeConfigNode::Type::Map);
+    if (f.userConfigRoot->type != FakeConfigNode::Type::Map) return false;
+    const auto segments = fakePathSegments(path);
+    if (segments.empty()) return false;
+    auto node = f.userConfigRoot;
+    for (size_t index = 0; index + 1 < segments.size(); ++index) {
+        if (fakeListReference(segments[index]) || node->type != FakeConfigNode::Type::Map) return false;
+        auto& child = node->map[segments[index]];
+        if (!child || child->type == FakeConfigNode::Type::Null)
+            child = fakeConfigNode(FakeConfigNode::Type::Map);
+        if (child->type != FakeConfigNode::Type::Map) return false;
+        node = child;
+    }
+    if (fakeListReference(segments.back()) || node->type != FakeConfigNode::Type::Map) return false;
+    node->map[segments.back()] = fakeConfigNode(FakeConfigNode::Type::Scalar, scalar);
+    return true;
+}
+std::vector<std::pair<std::string, std::string>> fakeConfigEntries(
+    const FakeConfigNodePtr& node, const std::string& parent) {
+    std::vector<std::pair<std::string, std::string>> entries;
+    if (!node) return entries;
+    if (node->type == FakeConfigNode::Type::Map) {
+        for (const auto& entry : node->map) entries.push_back({entry.first, fakeJoinPath(parent, entry.first)});
+        return entries;
+    }
+    if (node->type == FakeConfigNode::Type::List) {
+        for (size_t index = 0; index < node->list.size(); ++index) {
+            const auto key = "@" + std::to_string(index);
+            entries.push_back({key, fakeJoinPath(parent, key)});
+        }
+    }
+    return entries;
 }
 void notifyOptionIfRequested(int& count) {
     if (count <= 0) return;
@@ -194,7 +298,20 @@ RimeApi api() {
         return !std::strcmp(key, "ascii_mode") && f.ascii;
     };
     a.set_property = [](RimeSessionId, const char* key, const char* value) { if (!std::strcmp(key, "client_app")) f.clientApp = value; };
-    a.process_key = [](RimeSessionId, int, int mask) -> Bool { ++f.keys; f.mask = mask; f.preedit = "ni"; return false; };
+    a.process_key = [](RimeSessionId, int, int mask) -> Bool {
+        ++f.keys; f.mask = mask;
+        if (f.runtimeOptionOnNextKey || f.internalSaveOptionOnNextKey) {
+            const bool persist = f.internalSaveOptionOnNextKey;
+            f.runtimeOptionOnNextKey = false; f.internalSaveOptionOnNextKey = false;
+            f.ascii = !f.ascii;
+            const std::string notification = f.ascii ? "ascii_mode" : "!ascii_mode";
+            if (f.callback) f.callback(f.context, 7, "option", notification.c_str());
+            // Switcher writes the shared user config after the option notification but
+            // before the outer key processing returns.
+            if (persist) fakeSetUserScalar("var/option/ascii_mode", f.ascii ? "true" : "false");
+        }
+        f.preedit = "ni"; return false;
+    };
     a.get_input = [](RimeSessionId) -> const char* { ++f.rawReads; return f.rawInput.c_str(); };
     a.get_commit = [](RimeSessionId, RimeCommit* c) -> Bool {
         if (f.commit.empty()) return false;
@@ -237,14 +354,17 @@ RimeApi api() {
     };
     a.config_open = [](const char* config_id, RimeConfig* config) -> Bool {
         if (std::strcmp(config_id, "default")) return false;
-        config->ptr = &f; return true;
+        config->ptr = &f.defaultConfigHandle; return true;
     };
     a.user_config_open = [](const char* config_id, RimeConfig* config) -> Bool {
         if (std::strcmp(config_id, "user")) return false;
-        ++f.userConfigOpens; config->ptr = &f; return true;
+        ++f.userConfigOpens;
+        if (f.userConfigOpenFailures > 0) { --f.userConfigOpenFailures; return false; }
+        if (!f.userConfigRoot) f.userConfigRoot = fakeConfigNode(FakeConfigNode::Type::Map);
+        config->ptr = &f.userConfigHandle; return true;
     };
     a.config_close = [](RimeConfig*) -> Bool { return true; };
-    a.schema_open = [](const char*, RimeConfig* config) -> Bool { config->ptr = &f; return true; };
+    a.schema_open = [](const char*, RimeConfig* config) -> Bool { config->ptr = &f.schemaConfigHandle; return true; };
     a.config_get_string = [](RimeConfig*, const char* key, char* value, size_t size) -> Bool {
         const std::string name(key);
         if (name == "var/previously_selected_schema") {
@@ -302,7 +422,13 @@ RimeApi api() {
         }
         return false;
     };
-    a.config_get_bool = [](RimeConfig*, const char* key, Bool* value) -> Bool {
+    a.config_get_bool = [](RimeConfig* config, const char* key, Bool* value) -> Bool {
+        if (config && config->ptr == &f.userConfigHandle) {
+            const auto node = fakeUserNode(key);
+            if (!node || node->type != FakeConfigNode::Type::Scalar) return false;
+            if (node->scalar != "true" && node->scalar != "false") return false;
+            *value = node->scalar == "true"; return true;
+        }
         if (std::strcmp(key, "switcher/fix_schema_list_order")) return false;
         *value = f.fixSchemaListOrder; return true;
     };
@@ -314,33 +440,69 @@ RimeApi api() {
         if (name == "translator/prisms") return f.prismsList.size();
         return 0;
     };
-    a.config_begin_map = [](RimeConfigIterator* iterator, RimeConfig*, const char* key) -> Bool {
-        if (!fakeHasMap(key)) return false;
-        iterator->map = new std::vector<std::string>(fakeMapKeys(key));
-        iterator->index = 0; iterator->key = nullptr; return true;
+    a.config_begin_map = [](RimeConfigIterator* iterator, RimeConfig* config, const char* key) -> Bool {
+        std::vector<std::pair<std::string, std::string>> entries;
+        const std::string path(key);
+        if (config && config->ptr == &f.userConfigHandle) {
+            const auto node = fakeUserNode(path);
+            if (!node || node->type != FakeConfigNode::Type::Map) return false;
+            entries = fakeConfigEntries(node, path);
+        } else {
+            if (!fakeHasMap(path)) return false;
+            for (const auto& child : fakeMapKeys(path)) entries.push_back({child, fakeJoinPath(path, child)});
+        }
+        auto* state = new FakeConfigIteration;
+        state->entries = std::move(entries);
+        iterator->list = nullptr; iterator->map = state; iterator->index = -1;
+        iterator->key = nullptr; iterator->path = nullptr;
+        return true;
     };
-    a.config_begin_list = [](RimeConfigIterator* iterator, RimeConfig*, const char* key) -> Bool {
-        if (!fakeHasList(key)) return false;
-        iterator->map = new std::vector<std::string>();
-        iterator->index = 0; iterator->key = nullptr; return true;
+    a.config_begin_list = [](RimeConfigIterator* iterator, RimeConfig* config, const char* key) -> Bool {
+        std::vector<std::pair<std::string, std::string>> entries;
+        const std::string path(key);
+        if (config && config->ptr == &f.userConfigHandle) {
+            const auto node = fakeUserNode(path);
+            if (!node || node->type != FakeConfigNode::Type::List) return false;
+            entries = fakeConfigEntries(node, path);
+        } else if (!fakeHasList(path)) {
+            return false;
+        }
+        auto* state = new FakeConfigIteration;
+        state->entries = std::move(entries);
+        iterator->list = state; iterator->map = nullptr; iterator->index = -1;
+        iterator->key = nullptr; iterator->path = nullptr;
+        return true;
     };
     a.config_next = [](RimeConfigIterator* iterator) -> Bool {
-        auto* keys = static_cast<std::vector<std::string>*>(iterator->map);
-        if (!keys || iterator->index >= static_cast<int>(keys->size())) return false;
-        iterator->key = (*keys)[iterator->index].c_str(); ++iterator->index; return true;
+        auto* state = static_cast<FakeConfigIteration*>(iterator->map ? iterator->map : iterator->list);
+        if (!state) return false;
+        ++iterator->index;
+        if (iterator->index >= static_cast<int>(state->entries.size())) return false;
+        state->key = state->entries[iterator->index].first;
+        state->path = state->entries[iterator->index].second;
+        iterator->key = state->key.c_str(); iterator->path = state->path.c_str();
+        return true;
     };
     a.config_end = [](RimeConfigIterator* iterator) {
-        delete static_cast<std::vector<std::string>*>(iterator->map);
-        iterator->map = nullptr; iterator->index = 0; iterator->key = nullptr;
+        delete static_cast<FakeConfigIteration*>(iterator->map ? iterator->map : iterator->list);
+        iterator->list = nullptr; iterator->map = nullptr; iterator->index = 0;
+        iterator->key = nullptr; iterator->path = nullptr;
     };
-    a.config_get_cstring = [](RimeConfig*, const char* key) -> const char* {
-        const std::string prefix = "switcher/save_options/@";
+    a.config_get_cstring = [](RimeConfig* config, const char* key) -> const char* {
         const std::string name(key);
+        if (config && config->ptr == &f.userConfigHandle) {
+            const auto node = fakeUserNode(name);
+            return node && node->type == FakeConfigNode::Type::Scalar ? node->scalar.c_str() : nullptr;
+        }
+        const std::string prefix = "switcher/save_options/@";
         if (name.compare(0, prefix.size(), prefix)) return nullptr;
         const auto index = std::strtoul(name.c_str() + prefix.size(), nullptr, 10);
         return index < f.saveOptions.size() ? f.saveOptions[index].c_str() : nullptr;
     };
-    a.config_set_bool = [](RimeConfig*, const char* key, Bool value) -> Bool {
+    a.config_set_bool = [](RimeConfig* config, const char* key, Bool value) -> Bool {
+        if (config && config->ptr == &f.userConfigHandle &&
+            !fakeSetUserScalar(key, value ? "true" : "false")) return false;
+        ++f.userConfigWrites;
         f.savedOptions[key] = value; return true;
     };
     a.get_schema_list = [](RimeSchemaList* list) -> Bool {
@@ -488,11 +650,15 @@ RimeApi candidateSequenceApi() {
     };
     a.config_begin_map = [](RimeConfigIterator* iterator, RimeConfig*, const char* key) -> Bool {
         if (std::strcmp(key, "editor/bindings") || !f.editorBindingsPresent) return false;
-        auto* keys = new std::vector<std::string>(f.editorBindingOrder);
-        if (keys->empty()) {
-            for (const auto& binding : f.editorBindings) keys->push_back(binding.first);
+        std::vector<std::string> keys(f.editorBindingOrder);
+        if (keys.empty()) {
+            for (const auto& binding : f.editorBindings) keys.push_back(binding.first);
         }
-        iterator->map = keys; iterator->index = 0; iterator->key = nullptr; return true;
+        auto* state = new FakeConfigIteration;
+        for (const auto& binding : keys)
+            state->entries.push_back({binding, "editor/bindings/" + binding});
+        iterator->list = nullptr; iterator->map = state; iterator->index = -1;
+        iterator->key = nullptr; iterator->path = nullptr; return true;
     };
     a.process_key = [](RimeSessionId, int sym, int mask) -> Bool { ++f.keys; f.sym = sym; f.mask = mask; return true; };
     // Mirrors RimeGetContext: highlighted_candidate_index is local to page_no.
@@ -997,20 +1163,20 @@ void testFrontendWritesOnlySaveableOptions() {
     auto value = engine.begin(1, "editor.one");
     // A switch listed in switcher/save_options is written where librime restores it.
     value = engine.action(1, value.revision, 8, 1, "s2t");
-    CHECK(f.savedOptions.size() == 1 && f.savedOptions["var/option/s2t"] && f.userConfigOpens == 1);
+    CHECK(f.savedOptions.size() == 1 && f.savedOptions["var/option/s2t"] && f.userConfigWrites == 1);
     value = engine.action(1, value.revision, 8, 0, "s2t");
-    CHECK(f.savedOptions.size() == 1 && !f.savedOptions["var/option/s2t"] && f.userConfigOpens == 2);
+    CHECK(f.savedOptions.size() == 1 && !f.savedOptions["var/option/s2t"] && f.userConfigWrites == 2);
     // Everything else stays a session-local option.
     value = engine.action(1, value.revision, 8, 1, "tone_hint");
-    CHECK(f.savedOptions.size() == 1 && f.userConfigOpens == 2);
+    CHECK(f.savedOptions.size() == 1 && f.userConfigWrites == 2);
     value = engine.action(1, value.revision, 8, 1, "_no_learning");
-    CHECK(f.savedOptions.size() == 1 && f.userConfigOpens == 2);
+    CHECK(f.savedOptions.size() == 1 && f.userConfigWrites == 2);
     // A deployment can change the list; the next toggle reads it again.
     f.saveOptions = {"tone_hint"}; engine.deploy(); value = engine.begin(2, "editor.two");
     value = engine.action(2, value.revision, 8, 1, "tone_hint");
     CHECK(f.savedOptions.size() == 2 && f.savedOptions["var/option/tone_hint"]);
     value = engine.action(2, value.revision, 8, 1, "s2t");
-    CHECK(!f.savedOptions["var/option/s2t"] && f.userConfigOpens == 3);
+    CHECK(!f.savedOptions["var/option/s2t"] && f.userConfigWrites == 3);
     engine.stop();
 }
 void testAsciiToggleSharesSavedOptionRule() {
@@ -1019,21 +1185,185 @@ void testAsciiToggleSharesSavedOptionRule() {
     auto value = engine.begin(1, "editor.one");
     value = engine.action(1, value.revision, 6, 0, "");
     CHECK(value.ascii && f.savedOptions.size() == 1);
-    CHECK(f.savedOptions["var/option/ascii_mode"] && f.userConfigOpens == 1);
+    CHECK(f.savedOptions["var/option/ascii_mode"] && f.userConfigWrites == 1);
     // A stale menu request must neither toggle the current session nor save a preference.
     CHECK(engine.action(1, value.revision - 1, 6, 0, "").gate == Stale);
-    CHECK(f.ascii && f.userConfigOpens == 1);
+    CHECK(f.ascii && f.userConfigWrites == 1);
     value = engine.action(1, value.revision, 6, 0, "");
-    CHECK(!value.ascii && !f.savedOptions["var/option/ascii_mode"] && f.userConfigOpens == 2);
+    CHECK(!value.ascii && !f.savedOptions["var/option/ascii_mode"] && f.userConfigWrites == 2);
     // Both frontend entry points write the same preference, in both directions.
     value = engine.action(1, value.revision, 8, 1, "ascii_mode");
-    CHECK(value.ascii && f.savedOptions["var/option/ascii_mode"] && f.userConfigOpens == 3);
+    CHECK(value.ascii && f.savedOptions["var/option/ascii_mode"] && f.userConfigWrites == 3);
     value = engine.action(1, value.revision, 6, 0, "");
-    CHECK(!value.ascii && !f.savedOptions["var/option/ascii_mode"] && f.userConfigOpens == 4);
+    CHECK(!value.ascii && !f.savedOptions["var/option/ascii_mode"] && f.userConfigWrites == 4);
     // Removing the option from the deployed list makes future toggles session-local.
     f.saveOptions.clear(); engine.deploy(); value = engine.begin(2, "editor.two");
     value = engine.action(2, value.revision, 6, 0, "");
-    CHECK(value.ascii && !f.savedOptions["var/option/ascii_mode"] && f.userConfigOpens == 4);
+    CHECK(value.ascii && !f.savedOptions["var/option/ascii_mode"] && f.userConfigWrites == 4);
+    engine.stop();
+}
+std::string readTextFile(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    std::ostringstream output;
+    output << input.rdbuf();
+    return output.str();
+}
+void testSavedOptionsFlushUserYamlAtomically() {
+    namespace fs = std::filesystem;
+    const TemporaryDirectory temporary;
+    const auto shared = temporary.path() / "shared", user = temporary.path() / "user";
+    fs::create_directories(shared); fs::create_directories(user);
+    f = {}; f.saveOptions = {"ascii_mode"};
+    f.userConfigRoot = fakeConfigNode(FakeConfigNode::Type::Map);
+    auto var = fakeConfigNode(FakeConfigNode::Type::Map);
+    var->map["previously_selected_schema"] = fakeConfigNode(FakeConfigNode::Type::Scalar, "direct_smoke");
+    auto access = fakeConfigNode(FakeConfigNode::Type::Map);
+    access->map["direct_smoke"] = fakeConfigNode(FakeConfigNode::Type::Scalar, "123");
+    var->map["schema_access_time"] = access;
+    f.userConfigRoot->map["var"] = var;
+    f.userConfigRoot->map["custom"] = fakeConfigNode(FakeConfigNode::Type::Scalar, "value with spaces");
+    f.userConfigRoot->map["null_lower"] = fakeConfigNode(FakeConfigNode::Type::Scalar, "null");
+    f.userConfigRoot->map["null_title"] = fakeConfigNode(FakeConfigNode::Type::Scalar, "Null");
+    f.userConfigRoot->map["null_upper"] = fakeConfigNode(FakeConfigNode::Type::Scalar, "NULL");
+    f.userConfigRoot->map["null_tilde"] = fakeConfigNode(FakeConfigNode::Type::Scalar, "~");
+    auto labels = fakeConfigNode(FakeConfigNode::Type::List);
+    labels->list.push_back(fakeConfigNode(FakeConfigNode::Type::Scalar, "first"));
+    labels->list.push_back(fakeConfigNode(FakeConfigNode::Type::Scalar, "two words"));
+    f.userConfigRoot->map["labels"] = labels;
+    auto a = api(); Engine engine(&a); engine.start(shared.string(), user.string());
+    auto value = engine.begin(1, "editor.one");
+    value = engine.action(1, value.revision, 8, 1, "ascii_mode");
+    const auto target = user / "user.yaml";
+    const auto first = readTextFile(target);
+    CHECK(first.find("ascii_mode: true\n") != std::string::npos);
+    CHECK(first.find("previously_selected_schema: direct_smoke\n") != std::string::npos);
+    CHECK(first.find("schema_access_time:\n") != std::string::npos);
+    CHECK(first.find("custom: \"value with spaces\"\n") != std::string::npos);
+    CHECK(first.find("null_lower: \"null\"\n") != std::string::npos);
+    CHECK(first.find("null_title: \"Null\"\n") != std::string::npos);
+    CHECK(first.find("null_upper: \"NULL\"\n") != std::string::npos);
+    CHECK(first.find("null_tilde: \"~\"\n") != std::string::npos);
+    CHECK(first.find("labels:\n  - first\n  - \"two words\"\n") != std::string::npos);
+    value = engine.action(1, value.revision, 8, 0, "ascii_mode");
+    const auto second = readTextFile(target);
+    CHECK(second.find("ascii_mode: false\n") != std::string::npos);
+    CHECK(second.find("ascii_mode: true\n") == std::string::npos);
+    CHECK(second.find("previously_selected_schema: direct_smoke\n") != std::string::npos);
+    CHECK(!fs::exists(user / "user.yaml.direct-rime.tmp"));
+    engine.stop();
+}
+void testSavedOptionsFlushFailsClosedForUnaddressableKeys() {
+    namespace fs = std::filesystem;
+    const TemporaryDirectory temporary;
+    const auto shared = temporary.path() / "shared", user = temporary.path() / "user";
+    fs::create_directories(shared); fs::create_directories(user);
+    f = {}; f.saveOptions = {"ascii_mode"};
+    f.userConfigRoot = fakeConfigNode(FakeConfigNode::Type::Map);
+    f.userConfigRoot->map["bad/key"] = fakeConfigNode(FakeConfigNode::Type::Scalar, "must not be dropped");
+    auto a = api(); Engine engine(&a); engine.start(shared.string(), user.string());
+    auto value = engine.begin(1, "editor.one");
+    engine.action(1, value.revision, 8, 1, "ascii_mode");
+    CHECK(f.savedOptions["var/option/ascii_mode"]);
+    CHECK(!fs::exists(user / "user.yaml"));
+    CHECK(!fs::exists(user / "user.yaml.direct-rime.tmp"));
+    engine.stop();
+}
+void testSavedOptionsFlushRetriesAfterWriteFailure() {
+    namespace fs = std::filesystem;
+    const TemporaryDirectory temporary;
+    const auto shared = temporary.path() / "shared", user = temporary.path() / "user";
+    fs::create_directories(shared);
+    // Keep the user path as a plain file first: opening user.yaml.direct-rime.tmp then fails,
+    // without preventing the fake in-memory user config write itself.
+    { std::ofstream blocker(user, std::ios::binary); blocker << "not a directory\n"; }
+    f = {}; f.saveOptions = {"ascii_mode"};
+    auto a = api(); Engine engine(&a); engine.start(shared.string(), user.string());
+    auto value = engine.begin(1, "editor.one");
+    value = engine.action(1, value.revision, 8, 1, "ascii_mode");
+    CHECK(f.savedOptions["var/option/ascii_mode"]);
+    const auto target = user / "user.yaml";
+    CHECK(!fs::exists(target));
+    // Rebinding must not re-prime the persisted-state cache from dirty memory or drop
+    // the failed write. After the filesystem recovers, the next bind retries it.
+    engine.begin(2, "editor.one");
+    CHECK(!fs::exists(target));
+    fs::remove(user);
+    fs::create_directories(user);
+    engine.begin(3, "editor.one");
+    CHECK(fs::exists(target));
+    CHECK(readTextFile(target).find("ascii_mode: true\n") != std::string::npos);
+    engine.stop();
+}
+
+void testDirtyPrimeStillFlushesPendingSaveOption() {
+    namespace fs = std::filesystem;
+    const TemporaryDirectory temporary;
+    const auto shared = temporary.path() / "shared", user = temporary.path() / "user";
+    fs::create_directories(shared); fs::create_directories(user);
+    f = {}; f.saveOptions = {"ascii_mode"};
+    // The first begin cannot establish a baseline. A Switcher write then dirties memory
+    // before the retry can prime it; that write must still be treated as unpersisted.
+    f.userConfigOpenFailures = 1;
+    auto a = api(); Engine engine(&a); engine.start(shared.string(), user.string());
+    engine.begin(1, "editor.one");
+    const auto target = user / "user.yaml";
+    CHECK(!fs::exists(target));
+    f.internalSaveOptionOnNextKey = true;
+    engine.key(1, 'n', 0, false);
+    CHECK(fs::exists(target));
+    CHECK(readTextFile(target).find("ascii_mode: true\n") != std::string::npos);
+    engine.stop();
+}
+
+void testDirtyPrimeFlushFailureKeepsBaselineUnknown() {
+    namespace fs = std::filesystem;
+    const TemporaryDirectory temporary;
+    const auto shared = temporary.path() / "shared", user = temporary.path() / "user";
+    fs::create_directories(shared); fs::create_directories(user);
+    f = {}; f.saveOptions = {"ascii_mode"};
+    // The initial prime fails, then the first post-prime flush also fails. Because the
+    // recovered baseline was read from already-dirty memory, the failure must turn it back
+    // into "unknown" instead of treating that dirty value as persisted.
+    f.userConfigOpenFailures = 1;
+    auto a = api(); Engine engine(&a); engine.start(shared.string(), user.string());
+    engine.begin(1, "editor.one");
+    const auto target = user / "user.yaml";
+    fs::create_directory(target);
+    f.internalSaveOptionOnNextKey = true;
+    engine.key(1, 'n', 0, false);
+    CHECK(fs::is_directory(target));
+    fs::remove(target);
+    // The requeued notification alone is enough: the next key boundary must retry even
+    // though this key does not perform another user-config write.
+    engine.key(1, 'i', 0, false);
+    CHECK(fs::exists(target));
+    CHECK(readTextFile(target).find("ascii_mode: true\n") != std::string::npos);
+    engine.stop();
+}
+
+void testInternalSwitcherSaveOptionFlushesUserYaml() {
+    namespace fs = std::filesystem;
+    const TemporaryDirectory temporary;
+    const auto shared = temporary.path() / "shared", user = temporary.path() / "user";
+    fs::create_directories(shared); fs::create_directories(user);
+    f = {}; f.saveOptions = {"ascii_mode"};
+    auto a = api(); Engine engine(&a); engine.start(shared.string(), user.string());
+    auto value = engine.begin(1, "editor.one");
+    const auto target = user / "user.yaml";
+    CHECK(!fs::exists(target));
+    // Schema resets, inline ASCII and key bindings mutate context options without user-config writes.
+    f.runtimeOptionOnNextKey = true;
+    value = engine.key(1, 'n', 0, false);
+    CHECK(f.ascii && !fs::exists(target));
+    // Switcher writes the same option after its notification but before process_key returns.
+    f.ascii = false; f.internalSaveOptionOnNextKey = true;
+    value = engine.key(1, 'n', 0, false);
+    CHECK(f.ascii && fs::exists(target));
+    CHECK(readTextFile(target).find("ascii_mode: true\n") != std::string::npos);
+    f.internalSaveOptionOnNextKey = true;
+    value = engine.key(1, 'n', 0, false);
+    CHECK(!f.ascii);
+    CHECK(readTextFile(target).find("ascii_mode: false\n") != std::string::npos);
     engine.stop();
 }
 void testSessionReuseAndEditorIsolation() {
@@ -1074,6 +1404,54 @@ void testSessionReuseAndEditorIsolation() {
     CHECK(engine.deploy()); CHECK(engine.begin(11, "editor.two").gate == Ready && f.created == 8);
     engine.stop(); engine.start("shared", "user");
     CHECK(engine.begin(12, "editor.two").gate == Ready && f.created == 9);
+    engine.stop();
+}
+void testCrossApplicationSessionReuse() {
+    f = {}; auto a = api(); Engine engine(&a); engine.start("shared", "user");
+    auto initial = engine.begin(1, "editor.one", false, true);
+    CHECK(initial.gate == Ready && f.created == 1);
+    initial = engine.action(1, initial.revision, 6, 0, "");
+    CHECK(initial.ascii);
+    engine.key(1, 'n', 0, false);
+    f.commit = "must not cross editors";
+    // Opted-in ordinary editors share configuration state, never unfinished input.
+    auto rebound = engine.begin(2, "editor.two", false, true);
+    CHECK(f.created == 1 && f.destroyed == 0 && f.clientApp == "editor.two");
+    CHECK(rebound.ascii && rebound.preedit.empty() && rebound.candidates.empty() &&
+          rebound.tabs.empty() && rebound.commit.empty());
+    CHECK(f.freedCommit == 1 && f.clearedTabs == 1);
+    CHECK(engine.sessionStats() == std::vector<int64_t>({1, 1, 0}));
+    // Single-session mode is intentionally not keyed by the editor package identity.
+    CHECK(engine.begin(3, "", false, true).gate == Ready && f.created == 1 && f.clientApp.empty());
+    // A dead native handle is still recreated rather than trusted.
+    f.exists = false;
+    // The fake has one global exists bit, so the replacement created in this call still
+    // looks dead until the next begin; the counters are what prove the old handle was dropped.
+    engine.begin(4, "editor.three", false, true);
+    CHECK(f.created == 2 && f.destroyed == 1);
+    f.exists = true;
+    CHECK(engine.begin(5, "editor.three", false, true).gate == Ready && f.created == 2);
+    // Sensitive boundaries reconstruct the native runtime in both directions.
+    CHECK(engine.begin(6, "editor.one", true, true).gate == Ready && f.created == 3 && f.noLearning);
+    CHECK(engine.begin(7, "editor.two", false, true).gate == Ready && f.created == 4 && !f.noLearning);
+    engine.stop();
+}
+void testNoLearningMutationTaintsSessionReuse() {
+    f = {}; auto a = api(); Engine engine(&a); engine.start("shared", "user");
+    auto value = engine.begin(1, "editor.one", false, true);
+    CHECK(value.gate == Ready && f.created == 1);
+    // Input-type flags can change within one generation without creating a new editor binding.
+    value = engine.action(1, value.revision, 8, 1, "_no_learning");
+    CHECK(value.gate == Ready && f.noLearning);
+    value = engine.action(1, value.revision, 8, 0, "_no_learning");
+    CHECK(value.gate == Ready && !f.noLearning);
+    // Restoring the flag does not make runtime used for sensitive input clean again.
+    CHECK(engine.begin(2, "editor.one", false, true).gate == Ready);
+    CHECK(f.created == 2 && f.destroyed == 1);
+    // The replacement is untainted and follows the ordinary opted-in reuse path.
+    CHECK(engine.begin(3, "editor.two", false, true).gate == Ready);
+    CHECK(f.created == 2 && f.destroyed == 1);
+    CHECK(engine.sessionStats() == std::vector<int64_t>({2, 1, 0}));
     engine.stop();
 }
 void testGeneratedConfigInvalidation() {
@@ -1420,16 +1798,23 @@ void testCurrentSchemaPreference() {
     engine.stop();
 }
 }
+void testStrokeContract();
 int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::strcmp(argv[1], "--stroke") == 0) {
+            testStrokeContract();
+            std::cout << "stroke filter contract: passed (10 groups)\n";
+            return 0;
+        }
         if (argc == 2 && std::strcmp(argv[1], "--statistics") == 0) {
             testOptionalInputStatistics(); testInputStatisticsUnicodeAndPresentationReuse();
             testReadOnlyRefresh(); testPresentationReuse(); testUnicode();
             std::cout << "input statistics contract: passed (5 groups)\n";
             return 0;
         }
-        if (argc != 1) { std::cerr << "usage: engine-test [--statistics]\n"; return 2; }
-        testInputContract(); testEngineLogLevel(); testMaintenanceAndAbi(); testFrontendExtensions(); testCandidateSequenceKeys(); testCandidateSequence(); testCandidateDeleteKeys(); testReadOnlyRefresh(); testOptionalInputStatistics(); testInputStatisticsUnicodeAndPresentationReuse(); testSyncCompletion(); testSyncDirectoryIsReadFromRime(); testPresentationReuse(); testUnicode(); testOptionInvalidation(); testStatusCache(); testCandidateIteratorFailureDoesNotReclosePartialApiState(); testFrontendWritesOnlySaveableOptions(); testAsciiToggleSharesSavedOptionRule(); testSessionReuseAndEditorIsolation(); testGeneratedConfigInvalidation(); testUsableDeploymentWarning(); testEvoPrismResolution(); testInputTypeSelection(); testCurrentSchemaPreference(); std::cout << "engine contract: passed\n";
+        if (argc != 1) { std::cerr << "usage: engine-test [--statistics|--stroke]\n"; return 2; }
+        testStrokeContract();
+        testInputContract(); testEngineLogLevel(); testMaintenanceAndAbi(); testFrontendExtensions(); testCandidateSequenceKeys(); testCandidateSequence(); testCandidateDeleteKeys(); testReadOnlyRefresh(); testOptionalInputStatistics(); testInputStatisticsUnicodeAndPresentationReuse(); testSyncCompletion(); testSyncDirectoryIsReadFromRime(); testPresentationReuse(); testUnicode(); testOptionInvalidation(); testStatusCache(); testCandidateIteratorFailureDoesNotReclosePartialApiState(); testFrontendWritesOnlySaveableOptions(); testAsciiToggleSharesSavedOptionRule(); testSavedOptionsFlushUserYamlAtomically(); testSavedOptionsFlushFailsClosedForUnaddressableKeys(); testSavedOptionsFlushRetriesAfterWriteFailure(); testDirtyPrimeStillFlushesPendingSaveOption(); testDirtyPrimeFlushFailureKeepsBaselineUnknown(); testInternalSwitcherSaveOptionFlushesUserYaml(); testSessionReuseAndEditorIsolation(); testCrossApplicationSessionReuse(); testNoLearningMutationTaintsSessionReuse(); testGeneratedConfigInvalidation(); testUsableDeploymentWarning(); testEvoPrismResolution(); testInputTypeSelection(); testCurrentSchemaPreference(); std::cout << "engine contract: passed\n";
     }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

@@ -54,8 +54,6 @@ import androidx.core.view.inputmethod.InputContentInfoCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -68,7 +66,6 @@ import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.BuildConfig
 import org.fcitx.fcitx5.android.core.CapabilityFlags
 import org.fcitx.fcitx5.android.core.CapabilityFlag
-import org.fcitx.fcitx5.android.core.CandidateActionContext
 import org.fcitx.fcitx5.android.core.FcitxAPI
 import org.fcitx.fcitx5.android.core.FcitxEvent
 import org.fcitx.fcitx5.android.core.FcitxKeyMapping
@@ -746,23 +743,13 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         }
     }
 
+    /** Stroke taps and gesture completion share the editor-gated key FIFO. */
+    fun postStrokeAction(target: org.fcitx.fcitx5.android.core.StrokeActionTarget): Job =
+        postFcitxKeyJob("stroke") { triggerStrokeActionIfCurrent(target) }
+
     /** Same editor-gated service queue as keys and candidates, retaining the displayed tab target. */
     fun postCandidateTabAction(target: org.fcitx.fcitx5.android.core.CandidateTabActionTarget): Job =
         postFcitxKeyJob("tab") { triggerCandidateListTabActionIfCurrent(target) }
-
-    /** Keep option changes and cleanup ordered with the keys and selections of this editor. */
-    fun postSingleFirst(enabled: Boolean, expectedSession: Long): Deferred<CandidateActionContext?> {
-        val result = CompletableDeferred<CandidateActionContext?>()
-        if (expectedSession != FcitxDaemon.currentInputSession) {
-            result.complete(null)
-            return result
-        }
-        val job = postFcitxKeyJob("single-first") {
-            result.complete(setSingleFirstIfCurrent(enabled, expectedSession))
-        }
-        job.invokeOnCompletion { result.complete(null) }
-        return result
-    }
 
     private suspend fun FcitxAPI.applyCandidatePagingModeIfNeeded(mode: Int) {
         if (appliedCandidatePagingMode == mode) return
@@ -1794,6 +1781,16 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         )
     }
 
+    /** Match AlphabetKey in ordinary text editors for an unmodified letter macro tap. */
+    internal fun useVirtualLetterForMacroTap(): Boolean {
+        if (!editorSession.isActive || jsAppInputConnection != null || currentInputConnection == null) return false
+        val inputType = currentInputEditorInfo?.inputType ?: return false
+        val textEditorMask = InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        return inputType and textEditorMask == InputType.TYPE_CLASS_TEXT &&
+            !macroInput.hasPressedKeys && !stickyModifiers.hasActiveModifiers &&
+            !virtualShiftLockOn && simulatedMetaState(KeyEvent.KEYCODE_A) == 0
+    }
+
     /** Match the built-in keypad for plain KP digit taps in number/phone editors. */
     internal fun useVirtualNumpadDigitForMacroTap(keyCode: Int): Boolean {
         if (jsAppInputConnection != null || keyCode !in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9) {
@@ -1845,8 +1842,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             keyCode, scanCode, action, event.unicodeChar)
         forwardKeyEvent(event, preserveModifierState = true, virtualMacroKey = virtualMacroKey)
         if (fromMacro) {
-            inputView?.clearKawaiiBarFocusState()
-            inputView?.post { inputView?.clearKawaiiBarFocusState() }
+            inputView?.clearKawaiiBarFocusAfterMacro()
         }
 
         if (action == KeyEvent.ACTION_UP) {

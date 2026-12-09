@@ -27,7 +27,14 @@ class Snapshot(
     /** -1 when not collected; otherwise pre-operation UTF-16 length << 1 plus the command bit. */
     val inputStatistics: Long = -1L,
     /** Changes only when the selectable tab labels or spans change. */
-    val tabsRevision: Long = 0L
+    val tabsRevision: Long = 0L,
+    /** Frontend-owned stroke prefix; never a spelling tab or part of Rime's raw input. */
+    val strokeSequence: String = "",
+    val strokeAvailable: Boolean = false,
+    /** Only a bounded prefix of the original candidate menu was scanned. */
+    val strokeTruncated: Boolean = false,
+    /** Root composition identity: append/undo keep it; clear and ordinary edits invalidate it. */
+    val strokeEpoch: Long = 0L
 ) {
     companion object {
         /** JNI has compared all display fields. Keep prior snapshots immutable and never replay their commit. */
@@ -36,7 +43,8 @@ class Snapshot(
             previous.preedit, previous.schema, previous.ascii, previous.page, previous.lastPage,
             previous.cursorBytes, previous.candidates, previous.comments, previous.tabs,
             previous.schemaName, previous.highlighted, previous.preview, previous.labels,
-            inputStatistics, previous.tabsRevision
+            inputStatistics, previous.tabsRevision, previous.strokeSequence, previous.strokeAvailable,
+            previous.strokeTruncated, previous.strokeEpoch
         )
     }
 
@@ -51,6 +59,8 @@ class Snapshot(
     fun isUnchangedRelease(previous: Snapshot?): Boolean = previous != null && !handled &&
         commit.isEmpty() && generation == previous.generation && gate == previous.gate &&
         optionsRevision == previous.optionsRevision && tabsRevision == previous.tabsRevision &&
+        strokeSequence == previous.strokeSequence && strokeAvailable == previous.strokeAvailable &&
+        strokeTruncated == previous.strokeTruncated && strokeEpoch == previous.strokeEpoch &&
         preedit == previous.preedit &&
         cursorBytes == previous.cursorBytes && schema == previous.schema &&
         schemaName == previous.schemaName && ascii == previous.ascii && page == previous.page &&
@@ -108,12 +118,13 @@ internal object Native {
     )
     external fun stop()
     external fun begin(generation: Long, program: String): Snapshot
-    external fun beginInput(generation: Long, program: String, noLearning: Boolean): Snapshot
+    external fun beginInput(generation: Long, program: String, noLearning: Boolean, reuseAcrossApps: Boolean = false): Snapshot
     external fun sessionStats(): LongArray
     // Core/read phases + core thread CPU (ns), faults and context-switch deltas.
     external fun operationTiming(): LongArray
     external fun end(generation: Long): Snapshot
     external fun key(generation: Long, sym: Int, mask: Int, release: Boolean, statistics: Boolean = false): Snapshot
+    /** Actions 16 (single h/s/p/n/z) and 17 (0 clear, 1 undo) publish an invalidating handled snapshot. */
     external fun action(generation: Long, revision: Long, action: Int, index: Int, value: String, statistics: Boolean = false): Snapshot
     external fun rawInput(generation: Long, revision: Long): RawInputState?
     external fun deploy(): Boolean

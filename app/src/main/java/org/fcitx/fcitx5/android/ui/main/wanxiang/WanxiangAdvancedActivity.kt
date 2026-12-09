@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import android.widget.*
 import androidx.activity.addCallback
 import androidx.activity.viewModels
+import androidx.appcompat.widget.TooltipCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -196,7 +197,6 @@ class WanxiangAdvancedActivity : SettingsUiActivity() {
                     (super.getView(position, convertView, parent) as TextView).apply {
                         isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END
                         contentDescription = text
-                        androidx.appcompat.widget.TooltipCompat.setTooltipText(this, text)
                     }
                 override fun getDropDownView(position: Int, convertView: View?, parent: android.view.ViewGroup): View =
                     (super.getDropDownView(position, convertView, parent) as TextView).apply {
@@ -206,6 +206,7 @@ class WanxiangAdvancedActivity : SettingsUiActivity() {
             }
         }
         file.setSelection(fileKeys.indexOf(state.file).coerceAtLeast(0))
+        TooltipCompat.setTooltipText(file, file.selectedItem as? CharSequence)
         if (groupKeys != state.groups) {
             groupKeys = state.groups
             group.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, groupKeys.map { groupNames[it] ?: it })

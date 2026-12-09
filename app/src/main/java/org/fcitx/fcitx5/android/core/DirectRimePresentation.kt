@@ -47,8 +47,16 @@ internal object DirectRimePresentation {
             FormattedText.Empty,
             tabs,
             statusHintId = if (snapshot.ready) statusHintId else 0,
+            stroke = strokeState(snapshot, !directInput && bindingUsable),
         )
     }
+
+    fun strokeState(snapshot: Snapshot, bindingUsable: Boolean = true) = StrokeFilterState(
+        sequence = snapshot.strokeSequence,
+        available = bindingUsable && snapshot.ready && !snapshot.ascii && snapshot.strokeAvailable,
+        truncated = snapshot.strokeTruncated,
+        context = StrokeActionContext(snapshot.generation, snapshot.strokeEpoch),
+    )
 
     fun candidates(snapshot: Snapshot): Array<CandidateWord> = Array(snapshot.candidates.size) { index ->
         // Codes remain separate metadata; only the schema-provided comment is displayed.

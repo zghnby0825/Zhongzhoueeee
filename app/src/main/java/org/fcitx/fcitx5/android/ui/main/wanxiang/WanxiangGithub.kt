@@ -37,7 +37,7 @@ internal object WanxiangGithub {
         val url = request.url
         val path = url.pathSegments
         val allowed = url.isHttps && url.host == "api.github.com" && path.size >= 3 && path[0] == "repos" &&
-            path[1].equals("amzxyz", true) && path[2].lowercase() in setOf("rime-wanxiang", "rime-wanxiang-data", "rime-lmdg")
+            path[1].equals("amzxyz", true) && path[2].lowercase() in setOf("rime-wanxiang", "rime-wanxiang-data")
         return request.newBuilder().removeHeader("Authorization").apply {
             if (allowed && token.isNotEmpty()) header("Authorization", "Bearer $token")
         }.build()
@@ -75,7 +75,7 @@ internal object WanxiangGithub {
     }
     fun downloadUrl(client: OkHttpClient, asset: WanxiangPackage): String {
         if (!asset.url.startsWith("https://github.com/amzxyz/")) return asset.url
-        val repo = if (asset.kind == WanxiangPackage.Kind.MODEL) "RIME-LMDG" else "rime-wanxiang"
+        val repo = if (asset.kind == WanxiangPackage.Kind.MODEL) "rime-wanxiang-data" else "rime-wanxiang"
         val release = when {
             asset.kind == WanxiangPackage.Kind.MODEL -> "tags/LTS"
             "/latest/" in asset.url -> "latest"

@@ -105,7 +105,27 @@ class PressPopupReuseTest {
         assertEquals(listOf(newer, oldest, longPressMenu), drawingOrder(layer))
     }
 
-    private fun entry() = PopupEntryUi(context, ThemePreset.MaterialLight, 48, 5f)
+    @Test fun aReusedBubbleFollowsTheWidthOfTheCurrentKey() {
+        val layer = PopupLayer(context)
+        val child = entry().root
+        layer.showPreview(child, 24, 60, 2, 8)
+        layout(layer)
+        assertEquals(24, child.width)
+
+        layer.showPreview(child, 36, 64, 1, 5)
+        layout(layer)
+        assertEquals(36, child.width)
+        assertEquals(64, child.height)
+        assertEquals(1f, child.translationX)
+        assertEquals(5f, child.translationY)
+
+        layer.showPreview(child, 22, 60, 2, 8)
+        layout(layer)
+        assertEquals(22, child.width)
+        assertEquals(1, layer.childCount)
+    }
+
+    private fun entry() = PopupEntryUi(context, ThemePreset.MaterialLight, 6, 5f)
 
     private fun layout(view: View) {
         view.measure(View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY),

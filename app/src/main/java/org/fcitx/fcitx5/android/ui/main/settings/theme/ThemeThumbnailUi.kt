@@ -4,6 +4,8 @@
  */
 package org.fcitx.fcitx5.android.ui.main.settings.theme
 
+import org.fcitx.fcitx5.android.data.theme.barBackgroundDrawable
+
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.drawable.Drawable
@@ -244,7 +246,7 @@ class ThemeThumbnailUi(override val ctx: Context) : Ui {
         }
         
         // Set other non-time-consuming UI elements
-        bar.backgroundColor = theme.barColor
+        bar.background = theme.barBackgroundDrawable(ctx, keyBorder = false)
         themeNameText.apply {
             text = formatThemeName(theme.name)
             setTextColor(ctx.settingsColor(com.google.android.material.R.attr.colorOnSurface))

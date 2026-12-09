@@ -47,6 +47,26 @@ class AuxBarTabLayoutTest {
     }
 
     @Test
+    fun strokeRowsAlwaysDivideTheViewportIntoFiveReachableCategories() {
+        for (height in listOf(401, 300, 200, 5)) {
+            val heights = resolveVerticalAuxBarTabItemHeights(height, 5, 5f)
+            assertEquals(5, heights.size)
+            assertEquals(height, heights.sum())
+            assertTrue(heights.all { it > 0 })
+            assertTrue(heights.maxOrNull()!! - heights.minOrNull()!! <= 1)
+        }
+    }
+
+    @Test
+    fun syllableScrollRowsUseNormalizedVisibleCount() {
+        assertArrayEquals(IntArray(12) { 150 }, resolveVerticalAuxBarTabItemHeights(450, 12, 0f))
+        assertArrayEquals(IntArray(12) { 50 }, resolveVerticalAuxBarTabItemHeights(450, 12, 99f))
+        for (invalid in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+            assertArrayEquals(IntArray(12) { 100 }, resolveVerticalAuxBarTabItemHeights(650, 12, invalid))
+        }
+    }
+
+    @Test
     fun visibleCountIsClampedToSupportedRange() {
         assertEquals(3f, AuxBarConfig.normalizeTabVisibleCount(0f))
         assertEquals(9f, AuxBarConfig.normalizeTabVisibleCount(99f))

@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.DiffUtil
 import org.fcitx.fcitx5.android.data.theme.Theme
+import org.fcitx.fcitx5.android.data.theme.ThemeFamily
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
 import splitties.views.dsl.core.Ui
 import kotlin.math.sign
@@ -16,12 +17,13 @@ abstract class ThemeListAdapter : RecyclerView.Adapter<ThemeListAdapter.ViewHold
     class ViewHolder(val ui: Ui) : RecyclerView.ViewHolder(ui.root)
 
     val entries = mutableListOf<Theme>()
+    private var families: List<ThemeFamily> = emptyList()
 
     private var activeIndex = -1
     private var lightIndex = -1
     private var darkIndex = -1
 
-    private fun entryAt(position: Int) = entries.getOrNull(position - OFFSET)
+    private fun entryAt(position: Int) = families.getOrNull(position - OFFSET)?.primaryTheme
 
     private fun positionOf(theme: Theme? = null): Int {
         if (theme == null) return -1
@@ -44,18 +46,19 @@ abstract class ThemeListAdapter : RecyclerView.Adapter<ThemeListAdapter.ViewHold
         val activeName = selectedName(activeIndex)
         val lightName = selectedName(lightIndex)
         val darkName = selectedName(darkIndex)
-        val previous = entries.toList()
-        val updated = themes.toList()
+        val previous = families
+        val updated = ThemeFamily.group(themes)
         val difference = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
             override fun getOldListSize() = previous.size + OFFSET
             override fun getNewListSize() = updated.size + OFFSET
             override fun areItemsTheSame(old: Int, new: Int): Boolean =
-                if (old == 0 || new == 0) old == new else previous[old - OFFSET].name == updated[new - OFFSET].name
+                if (old == 0 || new == 0) old == new else previous[old - OFFSET].id == updated[new - OFFSET].id
             override fun areContentsTheSame(old: Int, new: Int): Boolean =
                 if (old == 0 || new == 0) old == new else previous[old - OFFSET] == updated[new - OFFSET]
         })
         entries.clear()
-        entries.addAll(updated)
+        entries.addAll(themes)
+        families = updated
         activeIndex = positionOf(activeName)
         lightIndex = positionOf(lightName)
         darkIndex = positionOf(darkName)
@@ -64,7 +67,7 @@ abstract class ThemeListAdapter : RecyclerView.Adapter<ThemeListAdapter.ViewHold
 
     private fun positionOf(themeName: String?): Int {
         if (themeName == null) return -1
-        val index = entries.indexOfFirst { it.name == themeName }
+        val index = families.indexOfFirst { it.containsName(themeName) }
         return if (index < 0) -1 else index + OFFSET
     }
 
@@ -122,8 +125,10 @@ abstract class ThemeListAdapter : RecyclerView.Adapter<ThemeListAdapter.ViewHold
         when (val it = getItemViewType(position)) {
             ADD_THEME -> holder.ui.root.setOnClickListener { onAddNewTheme() }
             THEME -> (holder.ui as ThemeThumbnailUi).apply {
-                val theme = entryAt(position)!!
+                val family = families[position - OFFSET]
+                val theme = family.themeFor(ThemeManager.activeTheme.isDark)
                 setTheme(theme)
+                themeNameText.text = if (family.isDualMode) ctx.getString(org.fcitx.fcitx5.android.R.string.theme_family_title, family.displayName) else family.displayName
                 setChecked(
                     when (position) {
                         darkIndex -> ThemeThumbnailUi.State.DarkMode
@@ -164,7 +169,7 @@ abstract class ThemeListAdapter : RecyclerView.Adapter<ThemeListAdapter.ViewHold
         }
     }
 
-    override fun getItemCount() = entries.size + 1
+    override fun getItemCount() = families.size + 1
 
     override fun getItemViewType(position: Int) = if (position == 0) ADD_THEME else THEME
 

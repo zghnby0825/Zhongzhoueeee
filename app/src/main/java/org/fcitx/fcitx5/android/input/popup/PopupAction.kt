@@ -15,7 +15,9 @@ sealed class PopupAction {
     data class PreviewAction(
         override val viewId: Int,
         val content: String,
-        val bounds: Rect
+        val bounds: Rect,
+        val horizontalInset: Int = 0,
+        val verticalInset: Int = 0
     ) : PopupAction()
 
     data class PreviewUpdateAction(

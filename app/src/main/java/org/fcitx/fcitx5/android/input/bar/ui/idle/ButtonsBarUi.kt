@@ -85,7 +85,7 @@ class ButtonsBarUi(
         // 用户只看得见 3 个——那正是这次要修的现象。
         val footprintDp = ToolbarMetrics.BUTTON_FOOTPRINT_DP
         buttons.forEach { config ->
-            val button = ToolButton(ctx, 0, theme)
+            val button = ToolButton(ctx, 0, theme, barStyle = true)
             button.layoutParams = MarginLayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -194,7 +194,7 @@ class ButtonsBarUi(
                 button.setIconFromDrawable(iconInfo.drawable, tintWithTheme = iconInfo.tintWithTheme)
                 return true
             }
-            val textValue = IconThemeManager.resolveIcon(slot)
+            val textValue = IconThemeManager.resolveIconText(slot)
             if (textValue != null) {
                 button.setText(textValue)
                 return true

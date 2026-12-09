@@ -52,6 +52,22 @@ object UserConfigFiles {
 
     fun fontsDir(): File? = externalFilesRoot()?.let { File(it, "fonts") }
 
+    /** Font configuration bundled with a custom theme; its font files live beside the JSON. */
+    fun themeFontsetJson(name: String): File? {
+        val normalized = name.trim()
+        if (normalized.isEmpty() || normalized.length > 120 || normalized == "." || normalized == ".." ||
+            normalized.any { it.code < 32 || it in "/\\:*?\"<>|" }
+        ) return null
+        val root = fontsDir()?.let { File(it, "theme-fontsets") } ?: return null
+        val file = File(File(root, normalized), "fontset.json")
+        return runCatching {
+            val canonicalRoot = root.canonicalFile
+            val canonicalParent = file.parentFile!!.canonicalFile
+            require(canonicalParent.path.startsWith(canonicalRoot.path + File.separator))
+            file
+        }.getOrNull()
+    }
+
     fun keySoundsDir(): File? = configDir()?.let { File(it, KEY_SOUND_DIR_NAME) }
 
     fun keySoundFile(name: String): File? {

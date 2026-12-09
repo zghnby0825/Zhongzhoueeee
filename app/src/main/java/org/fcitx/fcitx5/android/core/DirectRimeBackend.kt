@@ -15,7 +15,6 @@ import org.fcitx.fcitx5.android.BuildConfig
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.core.data.DataManager
 import org.fcitx.fcitx5.android.core.engine.RimeEngineStore
-import org.fcitx.fcitx5.android.core.engine.RimeEngineSelection
 import org.fcitx.fcitx5.android.data.WanxiangAdvancedFiles
 import org.fcitx.fcitx5.android.data.RimeProfileImportTransaction
 import org.fcitx.fcitx5.android.data.RimeProfileUpdateInstaller
@@ -324,6 +323,15 @@ class DirectRimeBackend(context: Context) : InputEngine {
     private fun passwordBlocksIme(): Boolean =
         flags.flags and CapabilityFlag.Password.flag != 0UL && !allowImeInPasswordFields()
 
+    /**
+     * Ordinary editors share one native Rime session by default; sensitive/direct-boot
+     * boundaries still force a fresh isolated native session in the engine itself.
+     * Tests and very early startup paths keep that production default before preferences
+     * are initialized.
+     */
+    private fun useSingleRimeSession(): Boolean =
+        !AppPrefs.isInitialized() || AppPrefs.getInstance().keyboard.useSingleRimeSession.getValue()
+
     private fun forwardsKeysDirectly(): Boolean = directBootMode ||
         flags.flags and CapabilityFlag.Disable.flag != 0UL || passwordBlocksIme()
 
@@ -363,7 +371,7 @@ class DirectRimeBackend(context: Context) : InputEngine {
         val details = interactivePriority.run {
             val before = Native.sessionStats()
             val beginAt = SystemClock.elapsedRealtimeNanos()
-            val result = Native.beginInput(generation, program, noLearning)
+            val result = Native.beginInput(generation, program, noLearning, useSingleRimeSession())
             val beginDone = SystemClock.elapsedRealtimeNanos()
             val beginTiming = if (BuildConfig.INPUT_DIAGNOSTICS) Native.operationTiming() else null
             // Rime already applies saved options, schema resets and its schema-selection
@@ -697,6 +705,26 @@ class DirectRimeBackend(context: Context) : InputEngine {
         act(13, forceCandidates = forceCandidates)
     }
     override suspend fun offsetCandidatePage(delta: Int) { onOwner { repeat(kotlin.math.abs(delta).coerceAtMost(100)) { act(2, delta) } } }
+    override suspend fun triggerStrokeActionIfCurrent(target: StrokeActionTarget): Boolean {
+        // Do not bind to snapshot.revision: rapid strokes must compose on the same root input.
+        if (target.context.inputSession != inputSession || maintenance) return false
+        events.awaitCapacity()
+        return onOwner {
+            val current = snapshot ?: return@onOwner false
+            val state = DirectRimePresentation.strokeState(current, bindingUsable(current) && !bypassesRime())
+            if (!StrokeActionGuard.accepts(target, state, inputSession,
+                    started && !maintenance && current.ready, acceptsInput)) return@onOwner false
+            assetPrewarmer.inputStarted()
+            statusHints.clear()
+            val result = when (target.operation) {
+                StrokeOperation.UNDO -> act(17, 1)
+                StrokeOperation.CLEAR -> act(17, 0)
+                else -> act(16, value = target.operation.code)
+            }
+            result?.ready == true && result.handled
+        }
+    }
+
     override suspend fun triggerCandidateListTabAction(id: Int) { performAction(if (id == -1) 7 else 4, id) }
     override suspend fun triggerCandidateListTabActionIfCurrent(target: CandidateTabActionTarget): Boolean =
         target.id >= -1 &&
@@ -771,17 +799,6 @@ class DirectRimeBackend(context: Context) : InputEngine {
     override suspend fun setRimeOption(name: String, enabled: Boolean): Boolean = onOwner {
         demandSessionForAction()
         act(8, if (enabled) 1 else 0, name)?.ready == true
-    }
-
-    override val supportsSingleFirst: Boolean
-        get() = snapshot?.ready == true &&
-            engineOperations.activeSelection == RimeEngineSelection.Builtin
-
-    override suspend fun setSingleFirstIfCurrent(enabled: Boolean, expectedSession: Long): CandidateActionContext? = onOwner {
-        if (inputSession != expectedSession || !supportsSingleFirst ||
-            (enabled && snapshot?.preedit.isNullOrEmpty())) return@onOwner null
-        if (act(8, if (enabled) 1 else 0, "_single_first")?.ready != true) return@onOwner null
-        candidateActionContext.takeIf { it.inputSession == expectedSession }
     }
 
     private suspend fun maintain(refreshAfterOperation: Boolean = true, operation: () -> Unit) =

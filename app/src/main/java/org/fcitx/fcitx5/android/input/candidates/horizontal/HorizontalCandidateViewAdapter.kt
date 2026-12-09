@@ -221,7 +221,7 @@ open class HorizontalCandidateViewAdapter(
 
     @CallSuper
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): CandidateViewHolder {
-        val ui = CandidateItemUi(parent.context, theme, candFont, commentFont)
+        val ui = CandidateItemUi(parent.context, theme, candFont, commentFont, barStyle = true)
         ui.setHorizontalOverflowEnabled(horizontalOverflowEnabled)
         ui.root.apply {
             minimumWidth = dp(HorizontalCandidateComponent.itemMinWidthDp())

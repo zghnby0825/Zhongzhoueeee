@@ -62,6 +62,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.parcelize.Parcelize
 import org.fcitx.fcitx5.android.R
+import com.google.android.material.materialswitch.MaterialSwitch
+import org.fcitx.fcitx5.android.data.theme.ThemeSurface
+import org.fcitx.fcitx5.android.data.theme.ThemeSurfaceImage
+import org.fcitx.fcitx5.android.data.theme.surfaceDrawable
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.data.theme.ThemeFilesManager
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
@@ -144,6 +148,7 @@ class CustomThemeActivity : SettingsUiActivity() {
     }
 
     private lateinit var previewUi: KeyboardPreviewUi
+    private lateinit var floatingPreview: LinearLayout
     private var previewScale = 1f
     private val colorPreviewDrawables = mutableMapOf<String, GradientDrawable>()
     private val colorEditItems = listOf(
@@ -152,14 +157,22 @@ class CustomThemeActivity : SettingsUiActivity() {
         ThemeColorEditItem(R.string.theme_color_keyboard, "Keyboard", R.string.theme_color_group_background, { t: Theme.Custom -> t.keyboardColor }, { t: Theme.Custom, c: Int -> t.copy(keyboardColor = c) }),
         ThemeColorEditItem(R.string.theme_color_key_background, "Key Background", R.string.theme_color_group_keys, { t: Theme.Custom -> t.keyBackgroundColor }, { t: Theme.Custom, c: Int -> t.copy(keyBackgroundColor = c) }),
         ThemeColorEditItem(R.string.theme_color_key_text, "Key Text", R.string.theme_color_group_keys, { t: Theme.Custom -> t.keyTextColor }, { t: Theme.Custom, c: Int -> t.copy(keyTextColor = c) }),
+        ThemeColorEditItem(R.string.theme_color_key_alt_text, "Key Alt Text", R.string.theme_color_group_keys, { t: Theme.Custom -> t.resolvedKeyAltTextColor }, { t: Theme.Custom, c: Int -> t.copy(keyAltTextColor = c) }),
+        ThemeColorEditItem(R.string.theme_color_key_icon, "Key Icon", R.string.theme_color_group_keys, { t: Theme.Custom -> t.resolvedKeyIconColor }, { t: Theme.Custom, c: Int -> t.copy(keyIconColor = c) }),
         ThemeColorEditItem(R.string.theme_color_alt_key_background, "Alt Key Background", R.string.theme_color_group_keys, { t: Theme.Custom -> t.altKeyBackgroundColor }, { t: Theme.Custom, c: Int -> t.copy(altKeyBackgroundColor = c) }),
         ThemeColorEditItem(R.string.theme_color_alt_key_text, "Alt Key Text", R.string.theme_color_group_keys, { t: Theme.Custom -> t.altKeyTextColor }, { t: Theme.Custom, c: Int -> t.copy(altKeyTextColor = c) }),
+        ThemeColorEditItem(R.string.theme_color_alt_key_icon, "Alt Key Icon", R.string.theme_color_group_keys, { t: Theme.Custom -> t.resolvedAltKeyIconColor }, { t: Theme.Custom, c: Int -> t.copy(altKeyIconColor = c) }),
+        ThemeColorEditItem(R.string.theme_color_backspace_text, "Backspace Text", R.string.theme_color_group_keys, { t: Theme.Custom -> t.resolvedBackspaceKeyTextColor }, { t: Theme.Custom, c: Int -> t.copy(backspaceKeyTextColor = c) }),
+        ThemeColorEditItem(R.string.theme_color_backspace_icon, "Backspace Icon", R.string.theme_color_group_keys, { t: Theme.Custom -> t.resolvedBackspaceKeyIconColor }, { t: Theme.Custom, c: Int -> t.copy(backspaceKeyIconColor = c) }),
         ThemeColorEditItem(R.string.theme_color_accent_key_background, "Accent Key Background", R.string.theme_color_group_keys, { t: Theme.Custom -> t.accentKeyBackgroundColor }, { t: Theme.Custom, c: Int -> t.copy(accentKeyBackgroundColor = c) }),
         ThemeColorEditItem(R.string.theme_color_accent_key_text, "Accent Key Text", R.string.theme_color_group_keys, { t: Theme.Custom -> t.accentKeyTextColor }, { t: Theme.Custom, c: Int -> t.copy(accentKeyTextColor = c) }),
+        ThemeColorEditItem(R.string.theme_color_accent_key_icon, "Accent Key Icon", R.string.theme_color_group_keys, { t: Theme.Custom -> t.resolvedAccentKeyIconColor }, { t: Theme.Custom, c: Int -> t.copy(accentKeyIconColor = c) }),
         ThemeColorEditItem(R.string.theme_color_key_press_highlight, "Key Press Highlight", R.string.theme_color_group_keys, { t: Theme.Custom -> t.keyPressHighlightColor }, { t: Theme.Custom, c: Int -> t.copy(keyPressHighlightColor = c) }),
         ThemeColorEditItem(R.string.theme_color_key_shadow, "Key Shadow", R.string.theme_color_group_keys, { t: Theme.Custom -> t.keyShadowColor }, { t: Theme.Custom, c: Int -> t.copy(keyShadowColor = c) }),
         ThemeColorEditItem(R.string.theme_color_water_ripple, ThemeColorEditItem.ID_WATER_RIPPLE, R.string.theme_color_group_keys, { t: Theme.Custom -> t.waterRippleColor ?: computeWaterRippleColor(t) }, { t: Theme.Custom, c: Int -> t.copy(waterRippleColor = c) }),
         ThemeColorEditItem(R.string.theme_color_space_bar, "Space Bar", R.string.theme_color_group_keys, { t: Theme.Custom -> t.spaceBarColor }, { t: Theme.Custom, c: Int -> t.copy(spaceBarColor = c) }),
+        ThemeColorEditItem(R.string.theme_color_space_key_text, "Space Key Text", R.string.theme_color_group_keys, { t: Theme.Custom -> t.resolvedSpaceKeyTextColor }, { t: Theme.Custom, c: Int -> t.copy(spaceKeyTextColor = c) }),
+        ThemeColorEditItem(R.string.theme_color_space_key_icon, "Space Key Icon", R.string.theme_color_group_keys, { t: Theme.Custom -> t.resolvedSpaceKeyIconColor }, { t: Theme.Custom, c: Int -> t.copy(spaceKeyIconColor = c) }),
         ThemeColorEditItem(R.string.theme_color_candidate_text, "Candidate Text", R.string.theme_color_group_candidates, { t: Theme.Custom -> t.candidateTextColor }, { t: Theme.Custom, c: Int -> t.copy(candidateTextColor = c) }),
         ThemeColorEditItem(R.string.theme_color_candidate_label, "Candidate Label", R.string.theme_color_group_candidates, { t: Theme.Custom -> t.candidateLabelColor }, { t: Theme.Custom, c: Int -> t.copy(candidateLabelColor = c) }),
         ThemeColorEditItem(R.string.theme_color_candidate_comment, "Candidate Comment", R.string.theme_color_group_candidates, { t: Theme.Custom -> t.candidateCommentColor }, { t: Theme.Custom, c: Int -> t.copy(candidateCommentColor = c) }),
@@ -330,6 +343,9 @@ class CustomThemeActivity : SettingsUiActivity() {
     private lateinit var scorePreview: TextView
 
     private fun updateSupplementColorPreview(themeForPreview: Theme.Custom) {
+        candidateTextPreview.background = themeForPreview.surfaceDrawable(
+            ThemeSurface.CANDIDATE, themeForPreview.candidateBarUsesNinePatch
+        )
         candidateTextPreview.setTextColor(themeForPreview.candidateTextColor)
         candidateLabelPreview.setTextColor(themeForPreview.candidateLabelColor)
         candidateCommentPreview.setTextColor(themeForPreview.candidateCommentColor)
@@ -345,13 +361,27 @@ class CustomThemeActivity : SettingsUiActivity() {
             cornerRadius = dp(4f)
             setColor(themeForPreview.clipboardEntryColor)
         }
-        genericActivePreview.background = GradientDrawable().apply {
+        genericActivePreview.background = themeForPreview.surfaceDrawable(
+            ThemeSurface.CANDIDATE_HIGHLIGHT, themeForPreview.candidateBarUsesNinePatch
+        ) ?: GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(4f)
             setColor(themeForPreview.genericActiveBackgroundColor)
         }
         genericActivePreview.setTextColor(themeForPreview.genericActiveForegroundColor)
     }
+
+    private fun ninePatchSwitch(title: Int, checked: Boolean, update: (Theme.Custom, Boolean) -> Theme.Custom) =
+        MaterialSwitch(this).apply {
+            setText(title)
+            minHeight = dp(48)
+            isChecked = checked
+            setOnCheckedChangeListener { _, enabled ->
+                theme = update(theme, enabled)
+                applyThemePreview(theme)
+                refreshSaveButtonState()
+            }
+        }
 
     private fun applyThemePreview(
         themeForPreview: Theme.Custom,
@@ -363,6 +393,7 @@ class CustomThemeActivity : SettingsUiActivity() {
         ) {
             ThemeManager.updateRandomTheme(themeForPreview)
         }
+        bindFloatingCandidatePreview(floatingPreview, themeForPreview)
         previewUi.setTheme(themeForPreview, background)
         updateSupplementColorPreview(themeForPreview)
         updateScorePreview(themeForPreview)
@@ -403,7 +434,12 @@ class CustomThemeActivity : SettingsUiActivity() {
         val currentHeight = previewUi.intrinsicHeight
         if (contentHeight <= 0 || currentHeight <= 0 || previewScale <= 0f) return
         val baseHeight = (currentHeight / previewScale).toInt().coerceAtLeast(1)
-        val maxPreviewHeight = (contentHeight * 0.36f).toInt().coerceAtLeast(dp(140))
+        val floatingHeight = if (::floatingPreview.isInitialized && floatingPreview.height > 0) {
+            floatingPreview.height + dp(10)
+        } else {
+            dp(44)
+        }
+        val maxPreviewHeight = ((contentHeight * 0.42f) - floatingHeight).toInt().coerceAtLeast(dp(120))
         val newScale = (maxPreviewHeight.toFloat() / baseHeight).coerceIn(0.35f, 1f)
         if (kotlin.math.abs(newScale - previewScale) < 0.01f) return
         previewScale = newScale
@@ -832,6 +868,24 @@ class CustomThemeActivity : SettingsUiActivity() {
                     }
                     add(header, android.widget.LinearLayout.LayoutParams(matchParent, wrapContent))
                     add(group, android.widget.LinearLayout.LayoutParams(matchParent, wrapContent))
+                    if (item.groupRes == R.string.theme_color_group_candidates) {
+                        group.add(ninePatchSwitch(R.string.theme_standalone_bar, theme.standaloneBarBackground) { draft, enabled ->
+                            draft.copy(standaloneBarBackground = enabled)
+                        }, android.widget.LinearLayout.LayoutParams(matchParent, wrapContent))
+                        group.add(ninePatchSwitch(R.string.theme_bar_surface_image, theme.barUsesSurfaceImage) { draft, enabled ->
+                            draft.copy(barUsesSurfaceImage = enabled)
+                        }, android.widget.LinearLayout.LayoutParams(matchParent, wrapContent))
+                    }
+                    if (item.groupRes == R.string.theme_color_group_candidates &&
+                        theme.surfaceImages.values.any(ThemeSurfaceImage::isNinePatch)
+                    ) {
+                        group.add(ninePatchSwitch(R.string.theme_status_bar_nine_patch, theme.candidateBarUsesNinePatch) { draft, enabled ->
+                            draft.copy(candidateBarUsesNinePatch = enabled)
+                        }, android.widget.LinearLayout.LayoutParams(matchParent, wrapContent))
+                        group.add(ninePatchSwitch(R.string.theme_floating_candidates_nine_patch, theme.floatingCandidatesUseNinePatch) { draft, enabled ->
+                            draft.copy(floatingCandidatesUseNinePatch = enabled)
+                        }, android.widget.LinearLayout.LayoutParams(matchParent, wrapContent))
+                    }
                     groupContainer = group
                     groupIndex++
                 }
@@ -1003,14 +1057,25 @@ class CustomThemeActivity : SettingsUiActivity() {
                 topOfParent()
                 centerHorizontally()
             })
-            // Wrapper to center the preview UI horizontally
-            val previewWrapper = FrameLayout(this@CustomThemeActivity)
+            // Wrapper to center the floating candidate + keyboard preview horizontally
+            val previewWrapper = LinearLayout(this@CustomThemeActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
             add(previewWrapper, lParams(matchConstraints, wrapContent) {
                 below(toolbar)
                 centerHorizontally()
             })
-            previewWrapper.addView(previewUi.root, FrameLayout.LayoutParams(wrapContent, wrapContent).apply {
-                gravity = android.view.Gravity.CENTER
+            floatingPreview = LinearLayout(this@CustomThemeActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            previewWrapper.addView(floatingPreview, LayoutParams(wrapContent, wrapContent).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(6)
+            })
+            previewWrapper.addView(previewUi.root, LayoutParams(wrapContent, wrapContent).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
             })
             add(supplementPreview, lParams(matchConstraints, wrapContent) {
                 below(previewWrapper)
@@ -1108,6 +1173,25 @@ class CustomThemeActivity : SettingsUiActivity() {
             brightnessSeekBar.progress,
             background.cropRect,
             background.cropRotation
+        ).copy(
+            surfaceImages = theme.surfaceImages,
+            keySurfaceImages = theme.keySurfaceImages,
+            candidateBarUsesNinePatch = theme.candidateBarUsesNinePatch,
+            floatingCandidatesUseNinePatch = theme.floatingCandidatesUseNinePatch,
+            keyAltTextColor = theme.keyAltTextColor,
+            keyIconColor = theme.keyIconColor,
+            altKeyIconColor = theme.altKeyIconColor,
+            accentKeyIconColor = theme.accentKeyIconColor,
+            spaceKeyTextColor = theme.spaceKeyTextColor,
+            spaceKeyIconColor = theme.spaceKeyIconColor,
+            backspaceKeyTextColor = theme.backspaceKeyTextColor,
+            backspaceKeyIconColor = theme.backspaceKeyIconColor,
+            standaloneBarBackground = theme.standaloneBarBackground,
+            barUsesSurfaceImage = theme.barUsesSurfaceImage,
+            boundIconTheme = theme.boundIconTheme,
+            boundFontSet = theme.boundFontSet,
+            boundKeyboardLayout = theme.boundKeyboardLayout,
+            boundSoundSet = theme.boundSoundSet,
         )
         applyThemePreview(theme, filteredDrawable)
         refreshSaveButtonState()

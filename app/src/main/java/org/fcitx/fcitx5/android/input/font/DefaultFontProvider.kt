@@ -8,6 +8,8 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import org.fcitx.fcitx5.android.input.config.ConfigProviders
+import org.fcitx.fcitx5.android.input.config.DefaultConfigProvider
+import org.fcitx.fcitx5.android.input.config.UserConfigFiles
 import org.fcitx.fcitx5.android.utils.LogTag
 import org.fcitx.fcitx5.android.utils.Logx
 import java.io.File
@@ -22,7 +24,8 @@ class DefaultFontProvider : FontProviderApi {
 
     private data class FontConfig(
         val paths: Map<String, List<String>>,
-        val fontsDir: File
+        val fontsDir: File,
+        val profileDir: File
     )
 
     @Volatile
@@ -245,8 +248,15 @@ class DefaultFontProvider : FontProviderApi {
 
     private fun readFontConfig(): FontConfig? {
         val snapshot = ConfigProviders.readFontsetPathMapSnapshot().getOrNull() ?: return null
-        val fontsDir = snapshot.file?.parentFile ?: return null
-        return FontConfig(snapshot.value, fontsDir)
+        val sourceDir = snapshot.file?.parentFile ?: return null
+        // Named sets and theme-bound profiles keep their JSON in subdirectories, while
+        // imported font files remain in the shared app-owned fonts directory.
+        val fontsDir = if (ConfigProviders.provider === DefaultConfigProvider) {
+            UserConfigFiles.fontsDir() ?: sourceDir
+        } else {
+            sourceDir
+        }
+        return FontConfig(snapshot.value, fontsDir, sourceDir)
     }
 
     /**
@@ -254,7 +264,7 @@ class DefaultFontProvider : FontProviderApi {
      * settled empty configuration, not a transient failure worth retrying.
      */
     private fun fontsetConfigAbsent(): Boolean =
-        ConfigProviders.provider.fontsetFile()?.exists() != true
+        ConfigProviders.fontsetFile()?.exists() != true
 
     private fun loadTypeface(
         key: String,
@@ -266,7 +276,7 @@ class DefaultFontProvider : FontProviderApi {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
         val validPaths = configuredPaths
-            .map { File(config.fontsDir, it) }
+            .map { File(config.profileDir, it).takeIf(File::isFile) ?: File(config.fontsDir, it) }
             .filter(File::exists)
             .map(File::getAbsolutePath)
 

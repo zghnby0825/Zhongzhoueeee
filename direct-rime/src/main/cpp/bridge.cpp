@@ -28,6 +28,10 @@ using namespace direct_rime::jni;
 jclass snapshotClass = nullptr;
 jmethodID snapshotConstructor = nullptr;
 jmethodID snapshotReuse = nullptr;
+jfieldID snapshotCandidates = nullptr;
+jfieldID snapshotComments = nullptr;
+jfieldID snapshotTabs = nullptr;
+jfieldID snapshotLabels = nullptr;
 jobject previousSnapshot = nullptr;
 std::optional<direct_rime::Snapshot> previousPresentation;
 jclass rawInputClass = nullptr;
@@ -35,7 +39,14 @@ jmethodID rawInputConstructor = nullptr;
 jclass errorClass = nullptr;
 jmethodID errorConstructor = nullptr;
 constexpr auto snapshotSignature =
-    "(JJJZILjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIZI[Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;[Ljava/lang/String;JJ)V";
+    "(JJJZILjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIZI[Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;[Ljava/lang/String;JJLjava/lang/String;ZZJ)V";
+jobjectArray snapshotStrings(JNIEnv* env, const std::vector<std::string>& values,
+                            const std::vector<std::string>* previous, jfieldID field,
+                            std::u16string& decoded) {
+    if (previous && values == *previous)
+        return static_cast<jobjectArray>(env->GetObjectField(previousSnapshot, field));
+    return strings(env, values, decoded);
+}
 jobject newSnapshot(JNIEnv* env, const direct_rime::Snapshot& s) {
     // NewString copies its UTF-16 input before returning, so all presentation
     // fields can share one grow-only conversion buffer within this snapshot.
@@ -56,13 +67,19 @@ jobject newSnapshot(JNIEnv* env, const direct_rime::Snapshot& s) {
     if (!commit) return nullptr;
     LocalRef<jstring> preedit(env, string(env, s.preedit, decoded));
     if (!preedit) return nullptr;
+    const auto* previous = previousSnapshot && previousPresentation &&
+        s.gate == direct_rime::Ready && previousPresentation->gate == direct_rime::Ready &&
+        s.generation == previousPresentation->generation ? &*previousPresentation : nullptr;
     // Candidate payloads can dwarf schema/status strings. Convert them first so
     // a long value establishes the shared buffer's capacity in one growth.
-    LocalRef<jobjectArray> candidates(env, strings(env, s.candidates, decoded));
+    LocalRef<jobjectArray> candidates(env, snapshotStrings(env, s.candidates,
+        previous ? &previous->candidates : nullptr, snapshotCandidates, decoded));
     if (!candidates) return nullptr;
-    LocalRef<jobjectArray> comments(env, strings(env, s.comments, decoded));
+    LocalRef<jobjectArray> comments(env, snapshotStrings(env, s.comments,
+        previous ? &previous->comments : nullptr, snapshotComments, decoded));
     if (!comments) return nullptr;
-    LocalRef<jobjectArray> tabs(env, strings(env, s.tabs, decoded));
+    LocalRef<jobjectArray> tabs(env, snapshotStrings(env, s.tabs,
+        previous ? &previous->tabs : nullptr, snapshotTabs, decoded));
     if (!tabs) return nullptr;
     LocalRef<jstring> schema(env, string(env, s.schema, decoded));
     if (!schema) return nullptr;
@@ -70,14 +87,18 @@ jobject newSnapshot(JNIEnv* env, const direct_rime::Snapshot& s) {
     if (!schemaName) return nullptr;
     LocalRef<jstring> preview(env, string(env, s.preview, decoded));
     if (!preview) return nullptr;
-    LocalRef<jobjectArray> labels(env, strings(env, s.labels, decoded));
+    LocalRef<jobjectArray> labels(env, snapshotStrings(env, s.labels,
+        previous ? &previous->labels : nullptr, snapshotLabels, decoded));
     if (!labels) return nullptr;
+    LocalRef<jstring> strokeSequence(env, string(env, s.strokeSequence, decoded));
+    if (!strokeSequence) return nullptr;
     auto result = env->NewObject(snapshotClass, snapshotConstructor, static_cast<jlong>(s.generation), static_cast<jlong>(s.revision), static_cast<jlong>(s.optionsRevision),
         static_cast<jboolean>(s.handled), static_cast<jint>(s.gate), commit.get(), preedit.get(),
         schema.get(), static_cast<jboolean>(s.ascii), static_cast<jint>(s.page),
         static_cast<jboolean>(s.lastPage), static_cast<jint>(s.cursor), candidates.get(),
         comments.get(), tabs.get(), schemaName.get(), static_cast<jint>(s.highlighted), preview.get(), labels.get(),
-        static_cast<jlong>(s.inputStatistics), static_cast<jlong>(s.tabsRevision));
+        static_cast<jlong>(s.inputStatistics), static_cast<jlong>(s.tabsRevision), strokeSequence.get(),
+        static_cast<jboolean>(s.strokeAvailable), static_cast<jboolean>(s.strokeTruncated), static_cast<jlong>(s.strokeEpoch));
 #if INPUT_DIAGNOSTICS
     trace.finish();
 #endif
@@ -137,7 +158,11 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
     if (snapshotClass) snapshotConstructor = env->GetMethodID(snapshotClass, "<init>", snapshotSignature);
     if (snapshotConstructor) snapshotReuse = env->GetStaticMethodID(snapshotClass, "reusePresentation",
         "(Lorg/fcitx/directrime/Snapshot;JJ)Lorg/fcitx/directrime/Snapshot;");
-    if (snapshotReuse) stringArrayClass = cacheClass("java/lang/String");
+    if (snapshotReuse) snapshotCandidates = env->GetFieldID(snapshotClass, "candidates", "[Ljava/lang/String;");
+    if (snapshotCandidates) snapshotComments = env->GetFieldID(snapshotClass, "comments", "[Ljava/lang/String;");
+    if (snapshotComments) snapshotTabs = env->GetFieldID(snapshotClass, "tabs", "[Ljava/lang/String;");
+    if (snapshotTabs) snapshotLabels = env->GetFieldID(snapshotClass, "labels", "[Ljava/lang/String;");
+    if (snapshotLabels) stringArrayClass = cacheClass("java/lang/String");
     if (stringArrayClass) rawInputClass = cacheClass("org/fcitx/directrime/RawInputState");
     if (rawInputClass) rawInputConstructor = env->GetMethodID(rawInputClass, "<init>", "(Ljava/lang/String;I)V");
     if (rawInputConstructor) errorClass = cacheClass("java/lang/IllegalStateException");
@@ -256,8 +281,8 @@ extern "C" JNIEXPORT jobject JNICALL JNI_METHOD(begin)(JNIEnv* env, jobject, jlo
     try { return snapshot(env, instance().begin(generation, string(env, program))); }
     catch (const std::exception& e) { error(env, e); return nullptr; }
 }
-extern "C" JNIEXPORT jobject JNICALL JNI_METHOD(beginInput)(JNIEnv* env, jobject, jlong generation, jstring program, jboolean noLearning) {
-    try { return snapshot(env, instance().begin(generation, string(env, program), noLearning)); }
+extern "C" JNIEXPORT jobject JNICALL JNI_METHOD(beginInput)(JNIEnv* env, jobject, jlong generation, jstring program, jboolean noLearning, jboolean reuseAcrossApps) {
+    try { return snapshot(env, instance().begin(generation, string(env, program), noLearning, reuseAcrossApps)); }
     catch (const std::exception& e) { error(env, e); return nullptr; }
 }
 extern "C" JNIEXPORT jlongArray JNICALL JNI_METHOD(sessionStats)(JNIEnv* env, jobject) {

@@ -147,12 +147,6 @@ interface FcitxAPI {
      */
     suspend fun setRimeOption(name: String, enabled: Boolean): Boolean = false
 
-    /** The pinned builtin engine implements this option. External engines have no capability flag. */
-    val supportsSingleFirst: Boolean get() = false
-
-    /** Apply within the captured editor session and return the resulting candidate version. */
-    suspend fun setSingleFirstIfCurrent(enabled: Boolean, expectedSession: Long): CandidateActionContext? = null
-
     suspend fun getCandidates(offset: Int, limit: Int): Array<CandidateWord>
 
     suspend fun getCandidateActions(idx: Int): Array<CandidateAction>
@@ -174,6 +168,9 @@ interface FcitxAPI {
 
     suspend fun setCandidatePagingMode(mode: Int)
     suspend fun offsetCandidatePage(delta: Int)
+
+    /** Unsupported engines fail closed; this is separate from phonetic tab indices. */
+    suspend fun triggerStrokeActionIfCurrent(target: StrokeActionTarget): Boolean = false
 
     suspend fun triggerCandidateListTabAction(id: Int)
 

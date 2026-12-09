@@ -191,7 +191,8 @@ class SettingsUiPolishTest {
                     setThemes(listOf(lightTheme, darkTheme))
                     setSelectedThemes(lightTheme, lightTheme, darkTheme)
                 }
-                for (position in 1..2) {
+                assertEquals("Light and dark Monet share one family card plus the add action", 2, adapter.itemCount)
+                for (position in 1 until adapter.itemCount) {
                     val holder = adapter.onCreateViewHolder(FrameLayout(context), adapter.getItemViewType(position))
                     adapter.onBindViewHolder(holder, position)
                     val ui = holder.ui as ThemeThumbnailUi
@@ -235,11 +236,12 @@ class SettingsUiPolishTest {
         val holder = adapter.onCreateViewHolder(FrameLayout(context), adapter.getItemViewType(1))
         val ui = holder.ui as ThemeThumbnailUi
         try {
-            for (position in listOf(1, 2, 3, 4, 5, 1)) {
+            assertEquals(5, adapter.itemCount)
+            for (position in listOf(1, 2, 3, 4, 1)) {
                 adapter.onBindViewHolder(holder, position)
                 capture(activity, ui.root, "monet-recycled-$position", width = 152)
                 assertEquals("A recycled card must show only its own theme marker",
-                    if (position == 1 || position == 3) View.VISIBLE else View.GONE, ui.dynamicIcon.visibility)
+                    if (position == 1) View.VISIBLE else View.GONE, ui.dynamicIcon.visibility)
             }
         } finally { ui.cleanup() }
     }

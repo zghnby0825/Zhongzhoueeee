@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
@@ -149,6 +150,52 @@ class WanxiangSettingsUiTest {
             }
         }
         assertEquals("Opening and cancelling settings must not rebuild or edit source/deployed files", before, configurationSnapshot(directory))
+    }
+
+    @Test fun advancedFileMenuOpensFromTheLabelAndArrow() = withProfile(fixture = true) {
+        setFontScale(1f)
+        theme(false)
+        page(WanxiangAdvancedActivity::class.java, "advanced-file-menu", ready = {
+            !model(it).state.value.busy && spinner(it, R.string.wanxiang_advanced_file).selectedView?.isLaidOut == true
+        }) { activity ->
+            lateinit var picker: MaterialSpinner
+            lateinit var label: TextView
+            onMain {
+                assertNull(model(activity).state.value.error)
+                picker = spinner(activity, R.string.wanxiang_advanced_file)
+                label = picker.selectedView as TextView
+                assertEquals(label.text.toString(), picker.tooltipText?.toString())
+                assertNull(label.tooltipText)
+            }
+
+            fun popupText(name: String): TextView {
+                var text: TextView? = null
+                await("Expected popup text: $name") {
+                    text = WindowInspector.getGlobalWindowViews().asSequence()
+                        .filter { it !== activity.window.decorView }
+                        .flatMap(::descendants).filterIsInstance<TextView>()
+                        .firstOrNull { it.isShown && it.text.toString() == name }
+                    text != null
+                }
+                return checkNotNull(text)
+            }
+
+            tap(label)
+            tap(popupText("wanxiang.schema.yaml"))
+            await("The selection and its tooltip should show the chosen schema") {
+                picker.selectedItem == "wanxiang.schema.yaml" &&
+                    picker.tooltipText?.toString() == "wanxiang.schema.yaml" && picker.hasWindowFocus()
+            }
+
+            tap(picker, endInset = dp(activity, 24))
+            tap(popupText("default.yaml"))
+            await("The selection should settle after tapping the arrow menu") {
+                picker.selectedItem == "default.yaml" && picker.hasWindowFocus()
+            }
+            onMain { label = picker.selectedView as TextView }
+            tap(label, holdMillis = ViewConfiguration.getLongPressTimeout().toLong() + 150)
+            popupText("default.yaml")
+        }
     }
 
     @Test fun anEmptyProfileExplainsTheMissingSchemeAndOffersRetryAndBack() = withProfile(fixture = false) {
@@ -328,16 +375,24 @@ class WanxiangSettingsUiTest {
         assertTrue("Action touch height is below 48 dp", action.height >= dp(activity, 48))
     }
 
-    private fun tap(view: View) {
+    private fun tap(view: View, endInset: Int? = null, holdMillis: Long = 0) {
         val bounds = Rect()
+        var x = 0f
         onMain {
             assertTrue("The setting must be visible before tapping", view.getLocalVisibleRect(bounds))
             val location = IntArray(2).also(view::getLocationOnScreen)
             bounds.offset(location[0], location[1])
+            x = when {
+                endInset == null -> bounds.exactCenterX()
+                view.layoutDirection == View.LAYOUT_DIRECTION_RTL -> (bounds.left + endInset).toFloat()
+                else -> (bounds.right - endInset).toFloat()
+            }
         }
         val now = SystemClock.uptimeMillis()
         listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP).forEachIndexed { index, action ->
-            val event = MotionEvent.obtain(now, now + index * 30L, action, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+            if (action == MotionEvent.ACTION_UP && holdMillis > 0) SystemClock.sleep(holdMillis)
+            val eventTime = maxOf(now + index * 30L, SystemClock.uptimeMillis())
+            val event = MotionEvent.obtain(now, eventTime, action, x, bounds.exactCenterY(), 0)
             try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
         }
         instrumentation.waitForIdleSync()

@@ -248,6 +248,13 @@ class ThemePrefs(sharedPreferences: SharedPreferences) :
         summary = R.string.follow_system_day_night_theme_summary
     )
 
+    /** 关闭跟随系统夜间模式时保留的固定亮暗选择。 */
+    val fixedDarkMode = ManagedPreference.PBool(
+        sharedPreferences,
+        "theme_fixed_dark_mode",
+        false,
+    ).also { it.register() }
+
     val lightModeTheme = themePreference(
         R.string.light_mode_theme,
         "light_mode_theme",

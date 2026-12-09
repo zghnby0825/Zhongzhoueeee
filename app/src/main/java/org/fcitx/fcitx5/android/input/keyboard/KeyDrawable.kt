@@ -7,17 +7,35 @@ package org.fcitx.fcitx5.android.input.keyboard
 
 import android.graphics.Color
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.DrawableContainer
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.LayerDrawable
 import androidx.annotation.ColorInt
 
+private class KeyRadiusDrawable(private val baseRadius: Float) : GradientDrawable() {
+    fun scaleRadius(scale: Float) {
+        cornerRadius = baseRadius * scale
+    }
+}
+
+internal fun Drawable.scaleKeyRadius(scale: Float) {
+    when (this) {
+        is KeyRadiusDrawable -> scaleRadius(scale)
+        is InsetDrawable -> drawable?.scaleKeyRadius(scale)
+        is LayerDrawable -> repeat(numberOfLayers) { getDrawable(it).scaleKeyRadius(scale) }
+        is DrawableContainer -> (constantState as? DrawableContainer.DrawableContainerState)?.let { state ->
+            repeat(state.childCount) { state.getChild(it)?.scaleKeyRadius(scale) }
+        }
+    }
+}
+
 fun radiusDrawable(
     r: Float, @ColorInt
     color: Int = Color.WHITE
-): Drawable = GradientDrawable().apply {
+): Drawable = KeyRadiusDrawable(r).apply {
     setColor(color)
-    cornerRadius = r
+    scaleRadius(1f)
 }
 
 fun insetRadiusDrawable(
@@ -70,9 +88,9 @@ fun borderedKeyBackgroundDrawable(
     vMargin: Int
 ): Drawable = LayerDrawable(
     arrayOf(
-        GradientDrawable().apply {
+        KeyRadiusDrawable(radius).apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = radius
+            scaleRadius(1f)
             setColor(bkgColor)
             setStroke(strokeWidth, shadowColor)
         }

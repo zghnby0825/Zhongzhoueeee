@@ -6,6 +6,8 @@ package org.fcitx.fcitx5.android.input.font
 import android.content.Context
 import android.graphics.Typeface
 import org.fcitx.fcitx5.android.input.config.ConfigProviders
+import org.fcitx.fcitx5.android.input.config.DefaultConfigProvider
+import org.fcitx.fcitx5.android.FcitxApplication
 import kotlin.math.roundToInt
 
 interface FontProviderApi {
@@ -66,6 +68,7 @@ object FontProviders {
 
     init {
         ensureListenerRegistered()
+        FontSets.addListener { markNeedsRefresh() }
     }
 
     private fun ensureListenerRegistered() {
@@ -75,6 +78,11 @@ object FontProviders {
     }
 
     private fun handleFontsetChanged() {
+        if (ConfigProviders.provider === DefaultConfigProvider) {
+            runCatching { FcitxApplication.getInstance() }.getOrNull()?.let { app ->
+                if (!app.isDirectBootMode) FontSets.refresh(app)
+            }
+        }
         provider.clearCache()
         synchronized(fontSizeResultCache) {
             fontSizeResultCache.clear()
@@ -118,7 +126,7 @@ object FontProviders {
      * Revision of the currently served custom-font data; see [FontProviderApi.fontDataVersion].
      */
     val fontGeneration: Long
-        get() = provider.fontDataVersion
+        get() = provider.fontDataVersion + FontSets.revision
 
     internal fun parseConfiguredSize(value: String?): Float? =
         value?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(8f, 72f)

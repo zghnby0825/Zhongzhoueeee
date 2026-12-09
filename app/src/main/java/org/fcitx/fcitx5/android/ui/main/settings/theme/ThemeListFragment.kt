@@ -6,6 +6,7 @@ package org.fcitx.fcitx5.android.ui.main.settings.theme
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
+import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -23,6 +24,8 @@ import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.theme.IconThemeManager
 import org.fcitx.fcitx5.android.data.theme.Theme
+import org.fcitx.fcitx5.android.data.theme.ThemeFamily
+import org.fcitx.fcitx5.android.data.theme.ThemeBundleArchive
 import org.fcitx.fcitx5.android.data.theme.ThemeFilesManager
 import org.fcitx.fcitx5.android.data.theme.ThemeKits
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
@@ -38,7 +41,6 @@ import org.fcitx.fcitx5.android.utils.parcelable
 import org.fcitx.fcitx5.android.utils.queryFileName
 import org.fcitx.fcitx5.android.utils.toast
 import timber.log.Timber
-import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.UUID
 
@@ -47,7 +49,7 @@ class ThemeListFragment : Fragment() {
     private lateinit var imageLauncher: ActivityResultLauncher<Theme.Custom?>
     private lateinit var monetEditorLauncher: ActivityResultLauncher<Theme.Monet>
 
-    private lateinit var importLauncher: ActivityResultLauncher<String>
+    private lateinit var importLauncher: ActivityResultLauncher<Array<String>>
 
     private lateinit var exportLauncher: ActivityResultLauncher<String>
     private lateinit var shareImportManager: ThemeShareImportManager
@@ -57,6 +59,7 @@ class ThemeListFragment : Fragment() {
     private var followSystemDayNightTheme by ThemeManager.prefs.followSystemDayNightTheme
 
     private var beingExported: Theme.Custom? = null
+    private var beingExportedBundle: List<Theme.Custom>? = null
 
     @Keep
     private val onThemeChangeListener = ThemeManager.OnThemeChangeListener {
@@ -105,49 +108,23 @@ class ThemeListFragment : Fragment() {
             }
         }
         importLauncher =
-            registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-                if (uri == null) return@registerForActivityResult
-                val ctx = requireContext()
-                val cr = ctx.contentResolver
-                lifecycleScope.withLoadingDialog(ctx) {
-                    val name = cr.queryFileName(uri) ?: return@withLoadingDialog
-                    val ext = name.substringAfterLast('.')
-                    if (ext != "zip") {
-                        ctx.importErrorDialog(R.string.exception_theme_filename, ext)
-                        return@withLoadingDialog
-                    }
-                    try {
-                        val (_, _, migrated) = withContext(Dispatchers.IO) {
-                            val zipBytes = cr.openInputStream(uri)!!.use(ThemeFilesManager::readArchive)
-                            val decodedName = ThemeFilesManager.decodeTheme(ByteArrayInputStream(zipBytes))
-                                .getOrNull()
-                                ?.name
-                            val importedName = decodedName?.let { ThemeManager.nonActiveImportName(it) }
-                            ThemeFilesManager.importTheme(
-                                ByteArrayInputStream(zipBytes),
-                                importedName?.takeIf { it != decodedName }
-                            ).getOrThrow()
-                        }
-                        ThemeManager.refreshThemes()
-                        if (migrated) {
-                            ctx.toast(R.string.theme_migrated)
-                        }
-                    } catch (e: Exception) {
-                        ctx.importErrorDialog(e)
-                    }
-                }
+            registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                if (uris.isNotEmpty()) importThemes(uris)
             }
         exportLauncher =
             registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
                 if (uri == null) return@registerForActivityResult
                 val ctx = requireContext()
                 val exported = beingExported ?: return@registerForActivityResult
+                val bundle = beingExportedBundle
                 beingExported = null
+                beingExportedBundle = null
                 lifecycleScope.withLoadingDialog(requireContext()) {
                     try {
                         withContext(Dispatchers.IO) {
                             val outputStream = ctx.contentResolver.openOutputStream(uri)!!
-                            ThemeFilesManager.exportTheme(exported, outputStream).getOrThrow()
+                            if (bundle != null) ThemeBundleArchive.exportBundle(bundle, outputStream).getOrThrow()
+                            else ThemeFilesManager.exportTheme(exported, outputStream).getOrThrow()
                         }
                     } catch (e: Exception) {
                         ctx.toast(e)
@@ -217,7 +194,8 @@ class ThemeListFragment : Fragment() {
             getString(R.string.duplicate_builtin_theme),
             getString(R.string.theme_share_active),
             getString(R.string.theme_import_qr_scan),
-            getString(R.string.theme_import_qr_image)
+            getString(R.string.theme_import_qr_image),
+            getString(R.string.theme_batch_delete)
         )
         MaterialAlertDialogBuilder(ctx)
             .setTitle(R.string.new_theme)
@@ -225,7 +203,7 @@ class ThemeListFragment : Fragment() {
             .setItems(actions) { _, i ->
                 when (i) {
                     0 -> imageLauncher.launch(null)
-                    1 -> importLauncher.launch("application/zip")
+                    1 -> importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed"))
                     2 -> {
                         val view = ResponsiveThemeListView(ctx).apply {
                             // force AlertDialog's customPanel to grow
@@ -256,12 +234,171 @@ class ThemeListFragment : Fragment() {
                     3 -> shareImportManager.shareActiveThemeFromMenu()
                     4 -> shareImportManager.importThemeByQrScan()
                     5 -> shareImportManager.importThemeByQrImage()
+                    6 -> confirmBatchDeleteThemes()
                 }
             }
             .show()
     }
 
+    private data class BatchImportResult(
+        val imported: List<String>,
+        val failures: List<String>,
+        val migratedCount: Int,
+    )
+
+    private fun importThemes(uris: List<Uri>) {
+        val ctx = requireContext()
+        if (uris.size > MAX_BATCH_IMPORTS) {
+            ctx.toast(getString(R.string.theme_batch_import_limit, MAX_BATCH_IMPORTS))
+            return
+        }
+        lifecycleScope.withLoadingDialog(ctx) {
+            val result = withContext(Dispatchers.IO) {
+                val cr = ctx.contentResolver
+                val reservedNames = mutableSetOf<String>()
+                val imported = mutableListOf<String>()
+                val failures = mutableListOf<String>()
+                var migratedCount = 0
+                uris.forEach { uri ->
+                    val fileName = runCatching { cr.queryFileName(uri) }.getOrNull()
+                        ?.takeIf { it.isNotBlank() } ?: getString(R.string.theme_unknown_file)
+                    val outcome = runCatching {
+                        val extension = fileName.substringAfterLast('.', "").lowercase()
+                        require(extension in setOf("zip", ThemeBundleArchive.FILE_EXTENSION)) { getString(R.string.theme_batch_zip_only) }
+                        val zipBytes = cr.openInputStream(uri)?.use(ThemeBundleArchive::readArchive)
+                            ?: error(getString(R.string.theme_batch_read_failed))
+                        if (extension == ThemeBundleArchive.FILE_EXTENSION || ThemeBundleArchive.containsBundleManifest(zipBytes)) {
+                            val bundle = ThemeBundleArchive.importBundle(zipBytes, reservedNames).getOrThrow()
+                            bundle.themes.map { it.name } to bundle.migratedCount
+                        } else {
+                            val (_, importedTheme, migrated) = ThemeFilesManager.importTheme(
+                                zipBytes,
+                                reservedNames = reservedNames,
+                            ).getOrThrow()
+                            listOf(importedTheme.name) to if (migrated) 1 else 0
+                        }
+                    }
+                    outcome.onSuccess { (names, migrated) ->
+                        imported += names
+                        reservedNames += names
+                        migratedCount += migrated
+                    }.onFailure { error ->
+                        val detail = error.message?.takeIf { it.isNotBlank() }
+                            ?: getString(R.string.theme_batch_import_failed)
+                        failures += "$fileName: $detail"
+                    }
+                }
+                BatchImportResult(imported, failures, migratedCount)
+            }
+            if (result.imported.isNotEmpty()) ThemeManager.refreshThemes()
+            showBatchImportResult(result)
+        }
+    }
+
+    private fun showBatchImportResult(result: BatchImportResult) {
+        val ctx = requireContext()
+        val lines = buildList {
+            add(getString(R.string.theme_batch_import_summary, result.imported.size, result.failures.size))
+            if (result.migratedCount > 0) add(getString(R.string.theme_batch_migrated_count, result.migratedCount))
+            result.imported.take(MAX_BATCH_RESULT_LINES).forEach { add(getString(R.string.theme_batch_imported_item, it)) }
+            if (result.imported.size > MAX_BATCH_RESULT_LINES) {
+                add(getString(R.string.theme_batch_more_items, result.imported.size - MAX_BATCH_RESULT_LINES))
+            }
+            result.failures.take(MAX_BATCH_RESULT_LINES).forEach { add(getString(R.string.theme_batch_failed_item, it)) }
+            if (result.failures.size > MAX_BATCH_RESULT_LINES) {
+                add(getString(R.string.theme_batch_more_items, result.failures.size - MAX_BATCH_RESULT_LINES))
+            }
+        }
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle(R.string.theme_batch_import_result_title)
+            .setMessage(lines.joinToString("\n"))
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    private fun confirmBatchDeleteThemes() {
+        val ctx = requireContext()
+        val deletable = ThemeFamily.group(ThemeManager.getAllThemes())
+            .filter { it.deletableThemes.isNotEmpty() }
+        if (deletable.isEmpty()) {
+            ctx.toast(R.string.theme_batch_delete_empty)
+            return
+        }
+        val selected = linkedSetOf<Int>()
+        val itemLabels = deletable.map { family ->
+            val mode = when {
+                family.light != null && family.dark != null -> getString(R.string.theme_batch_family_light_dark)
+                family.light != null -> getString(R.string.theme_batch_family_light)
+                else -> getString(R.string.theme_batch_family_dark)
+            }
+            getString(R.string.theme_batch_family_item, family.displayName, mode)
+        }.toTypedArray()
+        val dialog = MaterialAlertDialogBuilder(ctx)
+            .setTitle(R.string.theme_batch_delete_title)
+            .setMessage(R.string.theme_batch_delete_message)
+            .setMultiChoiceItems(itemLabels, null) { _, index, checked ->
+                if (checked) selected += index else selected -= index
+            }
+            .setNeutralButton(R.string.theme_batch_select_all, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.theme_batch_delete_next, null)
+            .create()
+        dialog.setOnShowListener {
+            var allSelected = false
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                allSelected = !allSelected
+                selected.clear()
+                if (allSelected) selected.addAll(deletable.indices)
+                deletable.indices.forEach { dialog.listView.setItemChecked(it, allSelected) }
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setText(
+                    if (allSelected) R.string.theme_batch_clear_selection else R.string.theme_batch_select_all
+                )
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (selected.isEmpty()) {
+                    ctx.toast(R.string.theme_batch_delete_empty_selection)
+                    return@setOnClickListener
+                }
+                val names = selected.flatMap { deletable[it].deletableThemes }.map { it.name }.toSet()
+                dialog.dismiss()
+                MaterialAlertDialogBuilder(ctx)
+                    .setTitle(R.string.theme_batch_delete_confirm_title)
+                    .setMessage(getString(R.string.theme_batch_delete_confirm_message, names.size))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.theme_batch_delete_confirm) { _, _ ->
+                        lifecycleScope.withLoadingDialog(ctx) {
+                            val failures = ThemeManager.deleteCustomThemes(names)
+                            if (failures.isNotEmpty()) {
+                                val details = failures.entries.take(MAX_BATCH_RESULT_LINES)
+                                    .joinToString("\n") { (name, error) -> "$name: ${error.message.orEmpty()}" }
+                                MaterialAlertDialogBuilder(ctx)
+                                    .setTitle(R.string.theme_batch_delete_partial_title)
+                                    .setMessage(details)
+                                    .setPositiveButton(android.R.string.ok, null)
+                                    .show()
+                            }
+                        }
+                    }
+                    .show()
+            }
+        }
+        dialog.show()
+    }
+
     private fun selectTheme(theme: Theme) {
+        val family = ThemeFamily.findForTheme(ThemeFamily.group(ThemeManager.getAllThemes()), theme)
+        if (family?.isDualMode == true) {
+            MaterialAlertDialogBuilder(requireContext())
+                .setTitle(family.displayName)
+                .setItems(arrayOf(getString(R.string.theme_family_follow), getString(R.string.theme_batch_family_light), getString(R.string.theme_batch_family_dark))) { _, mode ->
+                    if (mode == 0) followSystemDayNightTheme = true
+                    ThemeManager.selectThemeFamily(family, when (mode) { 1 -> false; 2 -> true; else -> null })
+                    updateSelectedThemes()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+            return
+        }
         if (followSystemDayNightTheme) {
             val ctx = requireContext()
             MaterialAlertDialogBuilder(ctx)
@@ -402,8 +539,17 @@ class ThemeListFragment : Fragment() {
     }
 
     private fun exportTheme(theme: Theme.Custom) {
-        beingExported = theme
-        exportLauncher.launch(theme.name + ".zip")
+        val family = ThemeFamily.findForTheme(ThemeFamily.group(ThemeManager.getAllThemes()), theme)
+        val variants = family?.deletableThemes?.takeIf { it.isNotEmpty() } ?: listOf(theme)
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.theme_export_bundle)
+            .setItems(arrayOf(getString(R.string.theme_export_bundle), getString(R.string.theme_export_single))) { _, choice ->
+                beingExported = theme
+                beingExportedBundle = variants.takeIf { choice == 0 }
+                exportLauncher.launch(if (choice == 0) (family?.displayName ?: theme.name) + ".tgskin" else theme.name + ".zip")
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun onThemeImported(newCreated: Boolean, theme: Theme.Custom, migrated: Boolean) {
@@ -417,6 +563,8 @@ class ThemeListFragment : Fragment() {
     }
 
     companion object {
+        private const val MAX_BATCH_IMPORTS = 50
+        private const val MAX_BATCH_RESULT_LINES = 20
         /** 「字体设定」里按键副字体的键名，与 FontsetEditorActivity 的 FontEntry 一致。 */
         private const val KEY_ALT_FONT = "key_alt_font"
 

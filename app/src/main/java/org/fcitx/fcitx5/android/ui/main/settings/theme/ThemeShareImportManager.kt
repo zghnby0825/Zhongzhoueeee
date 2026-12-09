@@ -28,6 +28,7 @@ import org.fcitx.fcitx5.android.BuildConfig
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.theme.CustomThemeSerializer
 import org.fcitx.fcitx5.android.data.theme.Theme
+import org.fcitx.fcitx5.android.data.theme.surfacePaths
 import org.fcitx.fcitx5.android.data.theme.ThemeFilesManager
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.share.JsonFileQrShareManager
@@ -114,11 +115,11 @@ class ThemeShareImportManager(
             is Theme.Builtin -> activeTheme.deriveCustomNoBackground(UUID.randomUUID().toString())
             is Theme.Monet -> activeTheme.toCustom().copy(name = UUID.randomUUID().toString())
         }
-        if (custom.backgroundImage != null) {
+        if (custom.backgroundImage != null || custom.surfacePaths().any()) {
             MaterialAlertDialogBuilder(fragment.requireContext())
                 .setIconAttribute(android.R.attr.alertDialogIcon)
                 .setTitle(R.string.share)
-                .setMessage(R.string.theme_share_has_background_zip_tip)
+                .setMessage(R.string.theme_share_has_images_zip_tip)
                 .setPositiveButton(android.R.string.ok) { _, _ -> shareThemeAsZip(custom) }
                 .setNegativeButton(android.R.string.cancel, null)
                 .show()
@@ -363,7 +364,7 @@ class ThemeShareImportManager(
             val cr = ctx.contentResolver
             val filename = runCatching { ctx.contentResolver.queryFileName(uri) ?: "" }.getOrDefault("")
             val ext = filename.substringAfterLast('.', "")
-            if (ext.isNotEmpty() && ext != "zip") {
+            if (ext.isNotEmpty() && ext.lowercase() !in setOf("zip", "tgskin")) {
                 ctx.importErrorDialog(R.string.exception_theme_filename, ext)
                 return@launch
             }
@@ -373,6 +374,17 @@ class ThemeShareImportManager(
                 }
             }.getOrElse {
                 ctx.importErrorDialog(it)
+                return@launch
+            }
+            if (ext.equals("tgskin", ignoreCase = true) ||
+                org.fcitx.fcitx5.android.data.theme.ThemeBundleArchive.containsBundleManifest(zipBytes)
+            ) {
+                val result = withContext(Dispatchers.IO) {
+                    org.fcitx.fcitx5.android.data.theme.ThemeBundleArchive.importBundle(zipBytes)
+                }
+                result.onSuccess { imported ->
+                    onImported(true, imported.themes.first(), imported.migratedCount > 0)
+                }.onFailure { ctx.importErrorDialog(it) }
                 return@launch
             }
 

@@ -22,6 +22,24 @@ class LicensesFragment : PaddingPreferenceFragment() {
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         lifecycleScope.launch {
             preferenceScreen = preferenceManager.createPreferenceScreen(requireContext()).apply {
+                addPreference(R.string.stroke_data_licenses, R.string.stroke_data_licenses_summary) {
+                    val names = arrayOf("NOTICE.md", "LICENSE.rime-stroke", "COPYING.GPL-3.0", "stroke-order.tsv", "COPYING.project")
+                    MaterialAlertDialogBuilder(requireContext())
+                        .setTitle(R.string.stroke_data_licenses)
+                        .setItems(names) { _, index ->
+                            val text = requireContext().assets.open("bundled/stroke-licenses/${names[index]}")
+                                .bufferedReader().use { reader ->
+                                    if (names[index] == "stroke-order.tsv") {
+                                        reader.lineSequence().takeWhile { it.startsWith("#") }.joinToString("\n")
+                                    } else reader.readText()
+                                }
+                            MaterialAlertDialogBuilder(requireContext())
+                                .setTitle(names[index]).setMessage(text)
+                                .setPositiveButton(android.R.string.ok, null).show()
+                        }
+                        .setPositiveButton(android.R.string.cancel, null).show()
+                    true
+                }
                 val jsonString = resources.openRawResource(R.raw.aboutlibraries)
                     .bufferedReader()
                     .use { it.readText() }

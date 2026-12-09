@@ -87,7 +87,7 @@ class BundledKeyFaceIconTest {
         val rows = layout("大同-9+18+26keys").getValue("rime").jsonObject.getValue("wanxiang_zrm_18keys")
             .jsonObject.getValue("default").jsonArray
         val definitions = rows.map { keys(it.jsonArray) }
-        val pairs = definitions.flatten().filter { it.effectiveLetterIconPair != null }
+        val pairs = definitions.flatten().filter { it.effectiveLetterIconSlots?.size == 2 }
         assertEquals(listOf("W E", "R T", "I O", "S D", "F G", "J K", "X C", "B N"),
             pairs.map { (it.appearance as KeyDef.Appearance.AltText).displayText })
         val previous = IconThemeManager.activeTheme
@@ -118,6 +118,97 @@ class BundledKeyFaceIconTest {
             assertEquals(View.GONE, key.img.visibility)
             assertEquals(View.VISIBLE, key.mainText.visibility)
             assertEquals("W E", key.mainText.text.toString())
+        } finally {
+            IconThemeManager.activeTheme = previous
+        }
+    }
+
+    @Test fun sandyNineKeyLayoutShowsEveryWatercolorLetterGroup() {
+        val t9 = layout("Sandy-数字行26+万象九键").getValue("rime").jsonObject.getValue("wanxiang_t9").jsonObject
+        val definitions = t9.getValue("default").jsonArray.map { keys(it.jsonArray) }
+        val labels = listOf("abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz")
+        val previous = IconThemeManager.activeTheme
+        try {
+            IconThemeManager.activeTheme = watercolor
+            val keyboard = keyboard(definitions)
+            measure(keyboard, 360, 280)
+            val groups = keyboard.descendants.filterIsInstance<AltTextKeyView>()
+                .filter { it.themedLetterIconSlots != null }.associateBy { it.mainText.text.toString() }
+            assertEquals(labels.toSet(), groups.keys)
+            for ((label, view) in groups) {
+                assertEquals(label.map { "keys.letter.$it" }, view.themedLetterIconSlots)
+                assertEquals(label, view.contentDescription)
+                assertEquals(View.GONE, view.mainText.visibility)
+                assertEquals(View.VISIBLE, view.img.visibility)
+                assertTrue(view.img.width in 1..(view.width - 2 * view.keyFaceHorizontalInset))
+                assertTrue(inkHeight(view.img) > 0)
+            }
+            val abc = groups.getValue("abc")
+            IconThemeManager.activeTheme = watercolor.copy(icons = watercolor.icons - "keys.letter.c")
+            abc.reapplyIconThemeOverride()
+            assertEquals(View.GONE, abc.img.visibility)
+            assertEquals(View.VISIBLE, abc.mainText.visibility)
+            assertEquals("abc", abc.mainText.text.toString())
+        } finally {
+            IconThemeManager.activeTheme = previous
+        }
+    }
+
+    @Test fun aNarrowFourLetterKeySharesItsSizeWithLettersAcrossRows() {
+        val square = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24"/></svg>"""
+        val icons = ("abcdefpqrswxyz".map { "keys.letter.$it" } + "keys.numpad.1").associateWith { square }
+        val iconTheme = IconTheme("Shared letter size", icons = icons)
+        val previous = IconThemeManager.activeTheme
+        fun group(label: String, code: String, width: Float) = MacroKey(
+            label = code, displayText = label, percentWidth = width,
+            tap = MacroAction(listOf(MacroStep.Tap(listOf(KeyRef.Fcitx(code)))))
+        )
+        try {
+            IconThemeManager.activeTheme = iconTheme
+            val keyboard = keyboard(listOf(
+                listOf(
+                    AlphabetKey("A", "!", weight = 0.25f),
+                    AlphabetKey("B", "!", displayText = "BC", weight = 0.25f),
+                    group("DEF", "3", 0.25f),
+                    NumPadKey("1", FcitxKeyMapping.FcitxKey_KP_1, percentWidth = 0.25f)
+                ),
+                listOf(group("WXYZ", "9", 0.25f), group("PQRS", "7", 0.4f), PlaceholderKey(percentWidth = 0.35f))
+            ))
+            val letters = keyboard.descendants.filterIsInstance<AltTextKeyView>()
+                .filter { it.iconLayer?.isLetterIcon == true }.associateBy { it.mainText.text.toString() }
+            val number = keyboard.descendants.filterIsInstance<IconTextKeyView>().single()
+            val limitingKey = letters.getValue("WXYZ")
+            assertEquals(setOf("A", "BC", "DEF", "PQRS", "WXYZ"), letters.keys)
+
+            measure(keyboard, 480, 160)
+            val fullSize = letters.getValue("A").img.height
+            assertTrue("full size", fullSize > 0)
+            assertTrue(letters.values.all { it.img.visibility == View.VISIBLE && it.img.height == fullSize })
+
+            measure(keyboard, 340, 160)
+            val sharedSize = (limitingKey.width - 2 * limitingKey.keyFaceHorizontalInset) / 4
+            assertTrue("the four-letter key needs to shrink", sharedSize in 1 until fullSize)
+            for ((label, key) in letters) {
+                assertEquals(label, View.VISIBLE, key.img.visibility)
+                assertEquals(label, sharedSize, key.img.height)
+                assertEquals(label, label.length * sharedSize, key.img.width)
+                assertEquals(label, sharedSize, inkHeight(key.img))
+            }
+            assertEquals(fullSize, number.img.height)
+
+            IconThemeManager.activeTheme = iconTheme.copy(icons = icons - "keys.letter.z")
+            keyboard.refreshIconTheme()
+            measure(keyboard, 340, 160)
+            assertEquals(View.GONE, limitingKey.img.visibility)
+            assertEquals(View.VISIBLE, limitingKey.mainText.visibility)
+            assertTrue(letters.values.filter { it !== limitingKey }.all { it.img.height == fullSize })
+
+            IconThemeManager.activeTheme = iconTheme
+            keyboard.refreshIconTheme()
+            measure(keyboard, 340, 160)
+            assertTrue(letters.values.all { it.img.height == sharedSize })
+            measure(keyboard, 480, 160)
+            assertTrue(letters.values.all { it.img.height == fullSize })
         } finally {
             IconThemeManager.activeTheme = previous
         }

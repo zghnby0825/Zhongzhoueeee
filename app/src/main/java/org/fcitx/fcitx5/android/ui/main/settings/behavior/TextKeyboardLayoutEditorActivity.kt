@@ -87,6 +87,7 @@ import org.fcitx.fcitx5.android.input.config.ConfigProvider
 import org.fcitx.fcitx5.android.input.config.UserConfigFiles
 import org.fcitx.fcitx5.android.input.keyboard.AuxBarPosition
 import org.fcitx.fcitx5.android.input.keyboard.AuxBarConfig
+import org.fcitx.fcitx5.android.input.keyboard.CandidateFilterMode
 import org.fcitx.fcitx5.android.input.keyboard.LayoutVariant
 import org.fcitx.fcitx5.android.input.keyboard.StickyModifier
 import org.fcitx.fcitx5.android.input.keyboard.TextKeyboard
@@ -1342,7 +1343,7 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
         }
         // A snapshot truncated by a kill mid-write fails to parse; falling back to the on-disk
         // layout is the right answer then.
-        if (parsed.isNullOrEmpty()) return
+        if (parsed == null || !dataManager.hasParsedLayoutContent(parsed)) return
         entries.clear()
         parsed.toSortedMap().forEach { (k, v) ->
             entries[k] = v.map { row -> row.map { key -> key.toMutableMap() }.toMutableList() }.toMutableList()
@@ -1358,6 +1359,8 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
         // true, so the next save wrote that stale version over the user's edit.
         dataManager.layoutAuxBarConfigs.clear()
         dataManager.layoutAuxBarConfigs.putAll(dataManager.latestParsedLayoutAuxBarConfigs())
+        dataManager.layoutCandidateFilterModes.clear()
+        dataManager.layoutCandidateFilterModes.putAll(dataManager.latestParsedLayoutCandidateFilterModes())
         dataManager.layoutAuxBarKeys.clear()
         dataManager.layoutAuxBarKeys.putAll(
             dataManager.latestParsedLayoutAuxBarKeys().mapValues { (_, keys) ->
@@ -1635,9 +1638,8 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
         val displayItems = mutableListOf<String>()
         val layoutNameMap = mutableMapOf<String, String>() // display -> actual key
 
-        // Filter out submode keys (format: "layoutName:subModeLabel")
-        // Only show base layout keys (those without a colon)
-        val baseLayoutKeys = entries.keys.filter { !it.contains(":") }
+        // Mode-only and split-only owners also have a top-level layout identity.
+        val baseLayoutKeys = dataManager.layoutNames()
 
         // Ensure we have at least one layout to display
         if (baseLayoutKeys.isEmpty()) {
@@ -1979,6 +1981,8 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
         entries[newName] = sourceRows.map { row ->
             row.map { key -> key.toMutableMap() }.toMutableList()
         }.toMutableList()
+        (copySourceKey?.takeIf { entries.containsKey(it) } ?: currentEditingLayoutKey())
+            ?.let { dataManager.copyLayoutCandidateFilterMode(it, newName) }
 
         currentLayout = newName
         previewSubModeLabel = null
@@ -2151,52 +2155,13 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
             .setTitle(R.string.delete)
             .setMessage(getString(R.string.text_keyboard_layout_delete_layout_confirm, displayName))
             .setPositiveButton(R.string.delete) { _, _ ->
-                entries.remove(keyToDelete)
-
-                // If deleting base layout and there are submode layouts, promote first submode to base
+                // Manager owns deletion, metadata cleanup and child promotion for every entry point.
+                dataManager.deleteLayout(keyToDelete)
                 if (keyToDelete == layoutName) {
-                    // 子布局标签要从条目身份里取：`__variant__:split` 这类保留前缀自带冒号，
-                    // 用 substringAfterLast(':') 会切出一个不存在的"方案"名，然后拿它去提升。
-                    val remainingSubModes = LayoutJsonUtils.subLayoutLabelsOf(entries.keys, layoutName)
-                        .filter { !LayoutJsonUtils.isReservedSubModeLabel(it) }
-                    if (remainingSubModes.isNotEmpty()) {
-                        // Promote first submode to base layout
-                        val firstSubModeLabel = remainingSubModes.first()
-                        val firstSubModeKey = "$layoutName:$firstSubModeLabel"
-                        val subModeLayout = entries[firstSubModeKey]
-                        if (subModeLayout != null) {
-                            entries[layoutName] = subModeLayout
-                            entries.remove(firstSubModeKey)
-                            currentLayout = layoutName
-                            previewSubModeLabel = null
-                            lastEditingTarget = "$layoutName:default"
-                        }
-                    } else {
-                        // No more layouts for this IME - remove all submode entries and switch to another layout
-                        val allKeysForIme = entries.keys.filter {
-                            it == layoutName || it.startsWith("$layoutName:")
-                        }.toList()
-                        allKeysForIme.forEach { entries.remove(it) }
-                        dataManager.setLayoutHeightPercentOverride(layoutName, null)
-
-                        // Switch to another base layout IMMEDIATELY
-                        currentLayout = entries.keys.firstOrNull { !it.contains(':') }
-                        previewSubModeLabel = null
-                        lastEditingTarget = currentLayout?.let { "$it:default" }
-
-                        // If no layouts left, load default from TextKeyboard.kt
-                        if (currentLayout == null) {
-                            val defaultLayout = readDefaultPresetFromTextKeyboardKt()
-                            defaultLayout.forEach { (k, v) ->
-                                entries[k] = v.map { row ->
-                                    row.map { key -> key.toMutableMap() }.toMutableList()
-                                }.toMutableList()
-                            }
-                            currentLayout = "default"
-                            previewSubModeLabel = null
-                            lastEditingTarget = "default:default"
-                        }
-                    }
+                    currentLayout = layoutName.takeIf { entries.containsKey(it) }
+                        ?: entries.keys.firstOrNull { !it.contains(':') }
+                    previewSubModeLabel = null
+                    lastEditingTarget = currentLayout?.let { "$it:default" }
                     editingSplit = false
                 } else {
                     // 删掉的是子模式布局：优先切到另一个确有专用布局的方案，否则停在「默认」项
@@ -2205,23 +2170,13 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
                     lastEditingTarget = previewSubModeLabel?.let { "$layoutName:$it" } ?: "$layoutName:default"
                 }
 
-                // Final safety check: ensure currentLayout is valid
-                if (currentLayout == null || !entries.containsKey(currentLayout)) {
-                    val newLayout = entries.keys.firstOrNull { !it.contains(':') } ?: "default"
-                    if (newLayout != currentLayout) {
-                        android.util.Log.d("TextKeyboardEditor", "Switching currentLayout from $currentLayout to $newLayout after delete")
-                    }
-                    currentLayout = newLayout
-                    if (!entries.containsKey(currentLayout)) {
-                        val defaultLayout = readDefaultPresetFromTextKeyboardKt()
-                        defaultLayout.forEach { (k, v) ->
-                            entries[k] = v.map { row ->
-                                row.map { key -> key.toMutableMap() }.toMutableList()
-                            }.toMutableList()
-                        }
-                    }
+                // Deletion already applied the legacy last-layout fallback in the manager.
+                // Do not invent rows when the remaining layout only overrides filter metadata.
+                val remainingLayouts = dataManager.layoutNames()
+                if (currentLayout !in remainingLayouts) {
+                    currentLayout = remainingLayouts.firstOrNull()
                     previewSubModeLabel = null
-                    lastEditingTarget = "$currentLayout:default"
+                    lastEditingTarget = currentLayout?.let { "$it:default" }
                 }
 
                 buildSpinner()
@@ -2239,16 +2194,12 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
      */
     private fun confirmDeleteSubModeLayout(layoutName: String, subModeLabel: String) {
         val actualLabel = subModeManager.resolveStorageLabel(layoutName, subModeLabel) ?: return
-        val actualKey = "$layoutName:$actualLabel"
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.delete)
             .setMessage(getString(R.string.text_keyboard_layout_delete_submode_layout_confirm, subModeLabel))
             .setPositiveButton(R.string.delete) { _, _ ->
                 clearKeySelection()
-                entries.remove(actualKey)
-                // 该方案的分体布局跟着一起删：它是这份子布局的一个属性，子布局没了它就成
-                // 了一个谁也访问不到、却还留在文件里的孤儿条目。
-                dataManager.deleteVariantLayout(layoutName, actualLabel, LayoutVariant.Split)
+                dataManager.deleteSubModeLayout(layoutName, actualLabel)
 
                 // 删掉的是子模式布局：优先切到另一个确有专用布局的方案，否则停在「默认」项
                 val remainingLabels = subModeManager.extractSubModeLabelsFromLayout(layoutName)
@@ -3062,10 +3013,10 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
                 }
 
                 if (originalLayoutName != null && newName != originalLayoutName) {
-                    val oldOverride = dataManager.getLayoutHeightPercentOverride(originalLayoutName)
-                    entries.remove(originalLayoutName)
-                    dataManager.setLayoutHeightPercentOverride(originalLayoutName, null)
-                    dataManager.setLayoutHeightPercentOverride(newName, oldOverride)
+                    if (!dataManager.renameLayout(originalLayoutName, newName)) {
+                        showToast(getString(R.string.text_keyboard_layout_layout_name_exists))
+                        return@setOnClickListener
+                    }
                 }
 
                 // Copy from selected layout if adding new
@@ -3096,6 +3047,7 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
                                 newName,
                                 dataManager.getLayoutHeightPercentOverride(selectedKey)
                             )
+                            dataManager.copyLayoutCandidateFilterMode(selectedKey, newName)
                         } else {
                             // Create empty layout, will be loaded from JSON when saving
                             entries[newName] = mutableListOf()
@@ -3103,7 +3055,8 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
                         }
                     }
                 } else if (originalLayoutName != null) {
-                    entries[newName] = originalLayoutRows ?: mutableListOf()
+                    // The rename helper already moved all owners; a mode-only layout stays rowless.
+                    originalLayoutRows?.let { entries[newName] = it }
                 } else {
                     entries[newName] = mutableListOf()
                     dataManager.setLayoutHeightPercentOverride(newName, null)
@@ -3347,8 +3300,12 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
     }
 
     private fun openAuxBarDialog() {
+        val base = currentLayout ?: return
         val layoutName = currentEditingLayoutKey()?.let(LayoutJsonUtils::auxBarOwnerKey) ?: return
+        // Mode-only children keep their own setting without changing the existing aux-bar owner.
+        val filterOwner = LayoutJsonUtils.entryKeyOf(base, currentSubLayoutLabel(), LayoutVariant.Docked)
         val currentConfig = dataManager.getLayoutAuxBarConfig(layoutName)
+        val currentFilterMode = dataManager.getLayoutCandidateFilterMode(filterOwner)
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3374,6 +3331,25 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
         positionSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, positionLabels)
         val initialPosIdx = if (currentConfig == null) 0 else
             positions.indexOfFirst { it.second == currentConfig.position }.coerceAtLeast(0)
+
+        val filterModeLabel = TextView(this).apply {
+            text = getString(R.string.text_keyboard_layout_candidate_filter_mode)
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        val filterModes = listOf(CandidateFilterMode.PINYIN, CandidateFilterMode.STROKE)
+        val filterModeSpinner = MaterialSpinner(this).apply {
+            adapter = ArrayAdapter(this@TextKeyboardLayoutEditorActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf(getString(R.string.text_keyboard_layout_candidate_filter_pinyin),
+                    getString(R.string.text_keyboard_layout_candidate_filter_stroke)))
+            setSelection(filterModes.indexOf(currentFilterMode))
+        }
+        val strokeCountHint = TextView(this).apply {
+            text = getString(R.string.text_keyboard_layout_candidate_filter_stroke_count)
+            setTextColor(settingsColor(android.R.attr.textColorSecondary))
+            setPadding(0, dp(4), 0, 0)
+        }
 
         val sizeLabel = TextView(this).apply {
             text = getString(R.string.text_keyboard_layout_aux_bar_size_percent)
@@ -3437,11 +3413,23 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
         val rightIdx = positions.indexOfFirst { it.second == AuxBarPosition.Right }
         fun updateVerticalOnlyControls(pos: Int) {
             val vertical = pos == leftIdx || pos == rightIdx
+            val pinyin = filterModes.getOrNull(filterModeSpinner.selectedItemPosition)
+                .let { it ?: currentFilterMode } == CandidateFilterMode.PINYIN
             val a = if (vertical) 1f else 0.5f
-            listOf(tabCountLabel, tabCountSeek, tabCountValue, pinLastKeySwitch).forEach {
-                it.isEnabled = vertical
-                it.alpha = a
+            listOf(tabCountLabel, tabCountSeek, tabCountValue).forEach {
+                it.visibility = if (pinyin && vertical) View.VISIBLE else View.GONE
+                it.isEnabled = pinyin && vertical
             }
+            strokeCountHint.visibility = if (pinyin) View.GONE else View.VISIBLE
+            // pinLastKey keeps its existing vertical-only product semantics in both modes.
+            pinLastKeySwitch.isEnabled = vertical
+            pinLastKeySwitch.alpha = a
+        }
+        filterModeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                updateVerticalOnlyControls(positionSpinner.selectedItemPosition.takeIf { it >= 0 } ?: initialPosIdx)
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
         updateVerticalOnlyControls(initialPosIdx)
         positionSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
@@ -3459,6 +3447,9 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
 
         container.addView(positionLabel)
         container.addView(positionSpinner)
+        container.addView(filterModeLabel)
+        container.addView(filterModeSpinner)
+        container.addView(strokeCountHint)
         container.addView(sizeLabel)
         container.addView(sizeSeek)
         container.addView(sizeValue)
@@ -3528,6 +3519,7 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val selectedIdx = positionSpinner.selectedItemPosition
+                val selectedMode = filterModes.getOrNull(filterModeSpinner.selectedItemPosition) ?: currentFilterMode
                 val config = if (selectedIdx > 0) {
                     val pos = positions[selectedIdx].second!!
                     val size = if (pos == AuxBarPosition.AbovePreedit) currentConfig?.sizePercent ?: 15f
@@ -3536,12 +3528,18 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
                     AuxBarConfig(
                         pos,
                         size,
-                        if (vertical) (tabCountSeek.progress + tabCountMinHalf) / 2f
-                        else AuxBarConfig.DEFAULT_TAB_VISIBLE_COUNT,
-                        vertical && pinLastKeySwitch.isChecked
+                        // Stroke always renders five classes; do not overwrite the saved
+                        // pinyin count with five (or reset it when another position hides it).
+                        (tabCountSeek.progress + tabCountMinHalf) / 2f,
+                        vertical && pinLastKeySwitch.isChecked,
+                        if (layoutName == filterOwner) selectedMode
+                        else dataManager.getLayoutCandidateFilterMode(layoutName)
                     )
                 } else null
                 dataManager.setLayoutAuxBarConfig(layoutName, config)
+                if (selectedMode != currentFilterMode) {
+                    dataManager.setLayoutCandidateFilterMode(filterOwner, selectedMode)
+                }
                 currentLayout?.let { name ->
                     previewManager.updatePreview(name, resolvePreviewLabel(), fcitxConnection)
                 }
@@ -4561,7 +4559,7 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
             val importedProfile = LayoutQrTransferCodec.extractProfileFromTransferId(firstChunk.transferId)
                 ?.let(UserConfigFiles::normalizeTextKeyboardLayoutProfile)
             val parsed = dataManager.parseJsonText(json, "qr-import", fallbackToDefault = false)
-            if (parsed.isEmpty()) {
+            if (!dataManager.hasParsedLayoutContent(parsed)) {
                 throw IllegalArgumentException("No valid layout in QR payload")
             }
             ParsedImportResult(
@@ -4569,6 +4567,7 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
                 dataManager.latestParsedLayoutHeightPercentOverrides().toMap(),
                 dataManager.latestParsedLayoutHeightPercentOverridesLandscape().toMap(),
                 dataManager.latestParsedLayoutAuxBarConfigs().toMap(),
+                dataManager.latestParsedLayoutCandidateFilterModes().toMap(),
                 dataManager.latestParsedLayoutAuxBarKeys().mapValues { (_, keys) ->
                     keys.map { KeyEditorForm.toSerializableMap(it) }
                 }
@@ -4600,7 +4599,7 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
     private fun tryAssembleAndImportJson(json: String, importedProfile: String? = null) {
         runCatching {
             val parsed = dataManager.parseJsonText(json, "qr-import", fallbackToDefault = false)
-            if (parsed.isEmpty()) {
+            if (!dataManager.hasParsedLayoutContent(parsed)) {
                 throw IllegalArgumentException("No valid layout in QR payload")
             }
             ParsedImportResult(
@@ -4608,6 +4607,7 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
                 dataManager.latestParsedLayoutHeightPercentOverrides().toMap(),
                 dataManager.latestParsedLayoutHeightPercentOverridesLandscape().toMap(),
                 dataManager.latestParsedLayoutAuxBarConfigs().toMap(),
+                dataManager.latestParsedLayoutCandidateFilterModes().toMap(),
                 dataManager.latestParsedLayoutAuxBarKeys().mapValues { (_, keys) ->
                     keys.map { KeyEditorForm.toSerializableMap(it) }
                 }
@@ -4653,6 +4653,8 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
                         dataManager.layoutHeightPercentOverridesLandscape.putAll(imported.layoutHeightOverridesLandscape)
                         dataManager.layoutAuxBarConfigs.clear()
                         dataManager.layoutAuxBarConfigs.putAll(imported.auxBarConfigs)
+                        dataManager.layoutCandidateFilterModes.clear()
+                        dataManager.layoutCandidateFilterModes.putAll(imported.candidateFilterModes)
                         dataManager.layoutAuxBarKeys.clear()
                         imported.auxBarKeys.forEach { (key, keys) ->
                             dataManager.layoutAuxBarKeys[key] = keys.map { KeyEditorForm.toSerializableMap(it).toMutableMap() }.toMutableList()
@@ -4732,6 +4734,7 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
         val layoutHeightOverrides: Map<String, Int>,
         val layoutHeightOverridesLandscape: Map<String, Int>,
         val auxBarConfigs: Map<String, org.fcitx.fcitx5.android.input.keyboard.AuxBarConfig?>,
+        val candidateFilterModes: Map<String, CandidateFilterMode>,
         val auxBarKeys: Map<String, List<Map<String, Any?>>>
     )
 

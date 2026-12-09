@@ -24,7 +24,7 @@ class IconTextKeyView(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         scaleType = ImageView.ScaleType.FIT_CENTER
     }
-    private val iconLayer = KeyFaceIconLayer(this, img)
+    internal override val iconLayer = KeyFaceIconLayer(this, img)
 
     init {
         appearanceView.addView(img, ConstraintLayout.LayoutParams(0, 0).apply {

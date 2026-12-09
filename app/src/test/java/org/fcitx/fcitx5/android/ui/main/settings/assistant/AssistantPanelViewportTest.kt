@@ -33,6 +33,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
@@ -211,6 +212,37 @@ class AssistantPanelViewportTest {
             assertEquals("History scrolling moved the composer", composerBefore, composerAfter)
             assertFullyVisible(panel, field(panel, "input"))
             assertFullyVisible(panel, button(panel, "send"))
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun storedAndJustSentUserMessagesAreRightAlignedAndWrapInsideBubbles() {
+        val stored = "Stored request"
+        AssistantHistory(appContext, "rime").append(stored, "Stored answer")
+        page(fontScale = 2f) { panel, _ ->
+            val message = "A longer request that must wrap on a narrow screen. ".repeat(6).trimEnd()
+            field(panel, "input").setText(message)
+            button(panel, "send").performClick()
+            layout(panel, width = 320, height = 600)
+
+            val transcript = ReflectionHelpers.getField<LinearLayout>(panel, "transcript")
+            val entries = (0 until transcript.childCount).map(transcript::getChildAt)
+            val userText = entries.filterIsInstance<TextView>()
+            val storedBubble = userText.single { it.text.toString() == stored }
+            val sentBubble = userText.single { it.text.toString() == message }
+            for (bubble in listOf(storedBubble, sentBubble)) {
+                assertEquals(transcript.width, bubble.right)
+                assertTrue(bubble.left > 0)
+                assertNotNull(bubble.background)
+                assertTrue(bubble.isTextSelectable)
+            }
+            assertTrue(storedBubble.width < sentBubble.width)
+            assertTrue(sentBubble.lineCount > 1)
+            assertEquals(message.length, sentBubble.layout.getLineEnd(sentBubble.lineCount - 1))
+            val reply = entries.filterIsInstance<AssistantMarkdownView>().first()
+            assertEquals(0, reply.left)
+            assertEquals(transcript.width, reply.width)
         }
     }
 

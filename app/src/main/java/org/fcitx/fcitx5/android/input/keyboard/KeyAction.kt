@@ -136,6 +136,8 @@ sealed class KeyAction {
      */
     data object MacroConsumedAction : KeyAction()
 
+    data class StrokeFilter(val target: org.fcitx.fcitx5.android.core.StrokeActionTarget) : KeyAction()
+
     data class AuxBarTrigger(val target: CandidateTabActionTarget?) : KeyAction()
 }
 

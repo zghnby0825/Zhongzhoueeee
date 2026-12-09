@@ -38,18 +38,24 @@ object LayoutKeyColorResolver {
             "keyboardColor" -> theme.keyboardColor
             "keyBackgroundColor" -> theme.keyBackgroundColor
             "keyTextColor" -> theme.keyTextColor
+            "keyAltTextColor" -> theme.resolvedKeyAltTextColor
+            "keyIconColor" -> theme.resolvedKeyIconColor
             "candidateTextColor" -> theme.candidateTextColor
             "candidateLabelColor" -> theme.candidateLabelColor
             "candidateCommentColor" -> theme.candidateCommentColor
             "altKeyBackgroundColor" -> theme.altKeyBackgroundColor
             "altKeyTextColor" -> theme.altKeyTextColor
+            "altKeyIconColor" -> theme.resolvedAltKeyIconColor
             "accentKeyBackgroundColor" -> theme.accentKeyBackgroundColor
             "accentKeyTextColor" -> theme.accentKeyTextColor
+            "accentKeyIconColor" -> theme.resolvedAccentKeyIconColor
             "keyPressHighlightColor" -> theme.keyPressHighlightColor
             "keyShadowColor" -> theme.keyShadowColor
             "popupBackgroundColor" -> theme.popupBackgroundColor
             "popupTextColor" -> theme.popupTextColor
             "spaceBarColor" -> theme.spaceBarColor
+            "spaceKeyTextColor" -> theme.resolvedSpaceKeyTextColor
+            "spaceKeyIconColor" -> theme.resolvedSpaceKeyIconColor
             "dividerColor" -> theme.dividerColor
             "clipboardEntryColor" -> theme.clipboardEntryColor
             "genericActiveBackgroundColor" -> theme.genericActiveBackgroundColor

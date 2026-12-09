@@ -30,7 +30,10 @@ import androidx.preference.PreferenceManager
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -258,7 +261,10 @@ class ThemeLabelsDeviceTest {
             .bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
         val datong = layoutAsset("大同-9+18+26keys").getValue("rime").jsonObject.getValue("wanxiang_zrm_18keys").jsonObject
         val sandy = layoutAsset("Sandy-数字行26+万象九键")
-        val datongFixture = JsonObject(mapOf("default" to datong, "rime" to datong))
+        val compactDatong = Json.parseToJsonElement(datong.toString().replace("\"W E\"", "\"WE\"")).jsonObject
+        val datongFixture = JsonObject(mapOf("default" to compactDatong, "rime" to compactDatong))
+        val nineKeys = sandy.getValue("rime").jsonObject.getValue("wanxiang_t9").jsonObject
+        val nineKeyFixture = JsonObject(mapOf("default" to nineKeys, "rime" to nineKeys))
         val sandyDefault = JsonObject(sandy.getValue("rime").jsonObject.filterKeys {
             it == "default" || it == "__meta__" || it.startsWith("__variant__:")
         })
@@ -266,7 +272,8 @@ class ThemeLabelsDeviceTest {
         val watercolor = context.assets.open("bundled/icon_themes/水彩.json").bufferedReader().use {
             Json { ignoreUnknownKeys = true }.decodeFromString<IconTheme>(it.readText())
         }
-        val pairs = listOf("W E", "R T", "I O", "S D", "F G", "J K", "X C", "B N")
+        val pairs = listOf("WE", "R T", "I O", "S D", "F G", "J K", "X C", "B N")
+        val nineKeyLabels = setOf("abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz")
         val digits = "1234567890".map { "keys.numpad.$it" }
         fun installLayout(layout: JsonObject) {
             ConfigProviders.provider = object : ConfigProvider by originalProvider {
@@ -310,12 +317,15 @@ class ThemeLabelsDeviceTest {
                 } == true
             }?.let { (windows(it).currentWindowOrNull() as? KeyboardWindow)?.currentKeyboard }
                 ?.also { fixtureKeyboard = it }?.let(::keys)?.filter { it.width > 0 && it.height > 0 }?.toList().orEmpty()
-            fun pairViews() = visibleKeys().filterIsInstance<AltTextKeyView>().filter { it.themedLetterIconPair != null }
+            fun letterGroupViews() = visibleKeys().filterIsInstance<AltTextKeyView>().filter { it.themedLetterIconSlots != null }
             fun numberViews() = visibleKeys().filterIsInstance<AltTextKeyView>().filter { it.themedIconSlot in digits }
             fun switchKey(label: String) = visibleKeys().filterIsInstance<AltTextKeyView>().firstOrNull {
                 it.def.viewId == R.id.button_layout_switch && it.mainText.text.toString() == label
             }
-            waitForFixture("eight Datong pairs in the real editor") { pairViews().size == pairs.size && pairViews().all { it.img.isShown } }
+            waitForFixture("eight Datong pairs in the real editor") {
+                val faces = letterGroupViews()
+                faces.size == pairs.size && faces.all { it.img.isShown }
+            }
             val bundledHeight = if (context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 28 else 30
             assertEquals(bundledHeight, onMainValue { TextKeyboard.currentLayoutHeightPercentOverride() })
             fun capturePhase(name: String, boxes: () -> Map<String, ImageView>) {
@@ -362,7 +372,7 @@ class ThemeLabelsDeviceTest {
                 } finally { samples.values.forEach { it.second.recycle() } }
             }
             capturePhase("datong") {
-                val faces = pairViews().associateBy { it.mainText.text.toString() }
+                val faces = letterGroupViews().associateBy { it.mainText.text.toString() }
                 assertEquals(pairs.toSet(), faces.keys)
                 faces.values.forEach { key ->
                     assertEquals(View.GONE, key.mainText.visibility)
@@ -372,14 +382,52 @@ class ThemeLabelsDeviceTest {
                 assertEquals(digits.toSet(), top.map { it.themedIconSlot }.toSet())
                 faces.mapValues { it.value.img } + top.associate { it.themedIconSlot to it.img }
             }
-            onMain {
-                installLayout(sandyFixture)
+            fun replaceLayout(layout: JsonObject) = onMain {
+                installLayout(layout)
                 val input = checkNotNull(inputView())
                 val keyboard = windows(input).currentWindowOrNull() as KeyboardWindow
                 keyboard.currentKeyboard?.clearReusableRowsCache()
                 keyboard.refreshAllKeyboards()
                 input.onKeyboardHeightSourceChanged()
             }
+            replaceLayout(nineKeyFixture)
+            waitForFixture("Sandy nine-key letter groups") {
+                val faces = letterGroupViews()
+                faces.map { it.mainText.text.toString() }.toSet() == nineKeyLabels && faces.all { it.img.isShown }
+            }
+            fun nineKeyIcons(): Map<String, ImageView> =
+                letterGroupViews().associate { key ->
+                    val label = key.mainText.text.toString()
+                    assertEquals(label.map { "keys.letter.$it" }, key.themedLetterIconSlots)
+                    assertEquals(label, key.contentDescription)
+                    assertEquals(View.GONE, key.mainText.visibility)
+                    assertTrue(key.img.width <= key.width - 2 * key.keyFaceHorizontalInset)
+                    label to key.img
+                }
+            capturePhase("sandy-nine-key", ::nineKeyIcons)
+            val (normalHeight, narrowWeight) = onMainValue {
+                val key = letterGroupViews().first { it.mainText.text.toString() == "wxyz" }
+                val height = key.img.height
+                height to ((height * 1.5f + 2 * key.keyFaceHorizontalInset) / (key.parent as View).width)
+            }
+            val narrowNineKeys = JsonObject(nineKeys.mapValues { (_, rows) ->
+                if (rows is JsonArray) JsonArray(rows.map { row ->
+                    JsonArray(row.jsonArray.map { element ->
+                        val key = element.jsonObject
+                        if (key["displayText"] == JsonPrimitive("wxyz"))
+                            JsonObject(key + ("weight" to JsonPrimitive(narrowWeight)))
+                        else key
+                    })
+                }) else rows
+            })
+            replaceLayout(JsonObject(mapOf("default" to narrowNineKeys, "rime" to narrowNineKeys)))
+            waitForFixture("one smaller icon size across the narrow nine-key layout") {
+                val faces = letterGroupViews()
+                faces.map { it.mainText.text.toString() }.toSet() == nineKeyLabels &&
+                    faces.map { it.img.height }.distinct().singleOrNull()?.let { it in 1 until normalHeight } == true
+            }
+            capturePhase("sandy-nine-key-narrow", ::nineKeyIcons)
+            replaceLayout(sandyFixture)
             waitForFixture("Sandy main digit row") { numberViews().size == 10 && switchKey("?123") != null && numberViews().all { it.img.isShown } }
             fun numberIcons(): Map<String, ImageView> {
                 val faces = numberViews()

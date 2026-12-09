@@ -30,6 +30,8 @@ internal class TextKeyboardLayoutState(
     /** Aux bar config resolved by the last layout pass of this keyboard. */
     var auxBarConfig: AuxBarConfig? = null
 
+    var candidateFilterSource: CandidateFilterSource = CandidateFilterSource()
+
     /** Raw aux bar keys resolved by the last layout pass of this keyboard. */
     var auxBarKeys: List<Map<String, Any?>> = emptyList()
 
