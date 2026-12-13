@@ -31,6 +31,14 @@ class BundledPresetsUpgradeTest {
     private val asset = "bundled/icon_themes/谷歌.json"
     // Use the actual packaged source; Windows Robolectric cannot open its non-ASCII ZIP path.
     private val current get() = File("src/main/assets/$asset").readBytes()
+    // 自用版把水彩/普蓝主题移入测试夹具（内容与 skins/*.tgskin 内的一致），assets 缺失时按文件名回退。
+    private fun bundledText(assetPath: String): String {
+        val file = listOf("src/main/assets/$assetPath", "app/src/main/assets/$assetPath")
+            .map { File(it) }.firstOrNull { it.isFile }
+        return (file?.readText() ?: requireNotNull(javaClass.getResourceAsStream("/$assetPath")) {
+            "missing packaged asset and fixture for $assetPath"
+        }.bufferedReader(Charsets.UTF_8).use { it.readText() }).replace("\r\n", "\n")
+    }
     private val handled get() = ReflectionHelpers.callInstanceMethod<MutableSet<String>>(BundledPresets, "getHandled")
     private fun previous() = javaClass.classLoader!!.getResourceAsStream(
         "bundled/google-icon-theme-before-20261117.json"
@@ -158,7 +166,7 @@ class BundledPresetsUpgradeTest {
     @Test fun watercolorKitUpgradesThePreviousShiftSetAndKeepsUserChanges() {
         val old = requireNotNull(javaClass.getResourceAsStream("/bundled/watercolor-icons-before-shift-restore.json.gz"))
             .use { stream -> java.util.zip.GZIPInputStream(stream).bufferedReader(Charsets.UTF_8).use { it.readText() } }
-        val expected = File("src/main/assets/bundled/icon_themes/水彩.json").readText().replace("\r\n", "\n").encodeToByteArray()
+        val expected = bundledText("bundled/icon_themes/水彩.json").encodeToByteArray()
         val file = File(appContext.getExternalFilesDir(null), "icon_themes/水彩.json")
         file.parentFile!!.mkdirs()
         for (released in listOf(old, old.replace("\n", "\r\n"))) {
@@ -182,7 +190,7 @@ class BundledPresetsUpgradeTest {
         assertEquals(272705, old.size)
         assertEquals("ee97107157face6e5defc8ca4219d856c9cf1fca2f4abf0cc47e573795b950ca",
             java.security.MessageDigest.getInstance("SHA-256").digest(old).toHexString())
-        val expected = File("src/main/assets/$assetPath").readText().replace("\r\n", "\n").encodeToByteArray()
+        val expected = bundledText(assetPath).encodeToByteArray()
         for ((size, released) in listOf(
             272705 to old,
             272839 to old.decodeToString().replace("\n", "\r\n").encodeToByteArray(),
@@ -208,7 +216,7 @@ class BundledPresetsUpgradeTest {
             "/bundled/watercolor-icons-before-today.json.gz"
         )).use { java.util.zip.GZIPInputStream(it).use { stream -> stream.readBytes() } }
         assertEquals(289976, previous.size)
-        val current = File("src/main/assets/$assetPath").readText().replace("\r\n", "\n").encodeToByteArray()
+        val current = bundledText(assetPath).encodeToByteArray()
         for (released in listOf(previous, previous.decodeToString().replace("\n", "\r\n").encodeToByteArray())) {
             val destination = temp.newFile().apply { writeBytes(released) }
             handled.add("$assetPath#${current.size}")

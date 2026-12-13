@@ -134,7 +134,7 @@ class IconThemeSlotCatalogTest {
     @Test fun watercolorToolIconsAndSpaceKeepTheSuppliedSvgAndOtherIcons() {
         val assets = File("src/main/assets/bundled")
             .takeIf { it.isDirectory } ?: File("app/src/main/assets/bundled")
-        val text = File(assets, "icon_themes/水彩.json").readText().replace("\r\n", "\n")
+        val text = iconThemeFile("水彩.json").readText().replace("\r\n", "\n")
         val theme = Json.decodeFromString<IconTheme>(text)
         val sources = mapOf(
             "toolbar.js_app.zdic_lookup" to "zdic-toolbar.svg",
@@ -161,7 +161,7 @@ class IconThemeSlotCatalogTest {
     }
 
     @Test fun allThreeWatercolorShiftImagesMatchTheOriginalSet() {
-        val theme = Json.decodeFromString<IconTheme>(File("src/main/assets/bundled/icon_themes/水彩.json").readText())
+        val theme = Json.decodeFromString<IconTheme>(iconThemeFile("水彩.json").readText())
         // SHA-256 of the decoded SVGs in c1307b794, the parent of b73552da2.
         val originals = mapOf(
             "keys.capslock.none" to "4f46878b3408db9fd17aae9ae16c87e08cc0b503ddb080afa435b184961195ce",

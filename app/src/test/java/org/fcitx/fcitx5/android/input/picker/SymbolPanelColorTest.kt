@@ -120,8 +120,19 @@ class SymbolPanelColorTest {
             return listOf(File(relative), File("app/$relative"), File(fallback), File("app/$fallback"))
                 .first { it.isFile }.readText()
         }
+        // 自用版删掉了独立的主题 JSON，水彩主题以 tgskin 内的 theme/theme.json 为准。
+        fun watercolorTheme(): String {
+            val archive = listOf(
+                "src/main/assets/bundled/skins/watercolor.tgskin",
+                "app/src/main/assets/bundled/skins/watercolor.tgskin",
+            ).map { File(it) }.first { it.isFile }
+            return java.util.zip.ZipFile(archive).use { zip ->
+                zip.getInputStream(zip.getEntry("theme/theme.json"))
+                    .bufferedReader(Charsets.UTF_8).use { it.readText() }
+            }
+        }
         val json = Json { ignoreUnknownKeys = true }
-        val theme = json.decodeFromString<Theme.Custom>(asset("themes/水彩.json"))
+        val theme = json.decodeFromString<Theme.Custom>(watercolorTheme())
         val layout = json.parseToJsonElement(asset("keyboard_layouts/TextKeyboardLayout.水彩.json"))
             .jsonObject["rime"]!!.jsonObject["default"]!!.jsonArray
             .flatMap { it.jsonArray }.map { it.jsonObject }

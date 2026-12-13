@@ -28,6 +28,13 @@ import org.robolectric.annotation.GraphicsMode
 class LookupIconRenderingTest {
     private val assets = File("src/main/assets/bundled")
     private fun source(name: String) = File(assets, "icon_sources/$name").readText()
+    // 自用版把水彩图标主题移入测试夹具（内容与 skins/watercolor.tgskin 内的一致）。
+    private fun bundledIconTheme(name: String): String = listOf(
+        "src/main/assets/bundled/icon_themes/$name",
+        "app/src/main/assets/bundled/icon_themes/$name",
+        "src/test/resources/bundled/icon_themes/$name",
+        "app/src/test/resources/bundled/icon_themes/$name"
+    ).map { File(it) }.first { it.isFile }.readText()
 
     private fun svgBitmap(svg: String, width: Int, height: Int) =
         Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bitmap ->
@@ -84,7 +91,7 @@ class LookupIconRenderingTest {
         val previous = IconThemeManager.activeTheme
         try {
             IconThemeManager.activeTheme = Json.decodeFromString<IconTheme>(
-                File(assets, "icon_themes/水彩.json").readText()
+                bundledIconTheme("水彩.json")
             )
             for ((slot, name) in mapOf(
                 "toolbar.js_app.zdic_lookup" to "zdic-toolbar.svg",

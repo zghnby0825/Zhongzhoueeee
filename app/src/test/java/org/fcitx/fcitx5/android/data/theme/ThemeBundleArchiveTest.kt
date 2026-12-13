@@ -37,6 +37,14 @@ class ThemeBundleArchiveTest {
         }
     }.toByteArray()
 
+    // 自用版把水彩/普蓝图标主题移入测试夹具（内容与 skins/*.tgskin 内的一致）。
+    private fun bundledIconTheme(name: String): String = listOf(
+        "src/main/assets/bundled/icon_themes/$name.json",
+        "app/src/main/assets/bundled/icon_themes/$name.json",
+        "src/test/resources/bundled/icon_themes/$name.json",
+        "app/src/test/resources/bundled/icon_themes/$name.json",
+    ).map { File(it) }.first { it.isFile }.readText()
+
     private fun entries(name: String = "bundle-test", font: Boolean = false): LinkedHashMap<String, ByteArray> {
         val light = ThemePreset.PixelLight.deriveCustomNoBackground(name + " Light")
         val dark = ThemePreset.PixelDark.deriveCustomNoBackground(name + " Dark")
@@ -81,7 +89,7 @@ class ThemeBundleArchiveTest {
                 ThemeManager.refreshThemes(ThemeFilesManager.listThemes())
                 ThemeManager.selectThemeFamily(ThemeManager.getAllThemeFamilies().single { it.containsName(name) })
                 val expectedIcons = Json { ignoreUnknownKeys = true }.decodeFromString<IconTheme>(
-                    File("src/main/assets/bundled/icon_themes/$name.json").readText())
+                    bundledIconTheme(name))
                 assertEquals(expectedIcons.icons, IconThemeManager.activeTheme.icons)
                 val fontConfig = requireNotNull(UserConfigFiles.themeFontsetJson(requireNotNull(imported.fontSetName)))
                 assertEquals(fontConfig, ConfigProviders.fontsetFile())
