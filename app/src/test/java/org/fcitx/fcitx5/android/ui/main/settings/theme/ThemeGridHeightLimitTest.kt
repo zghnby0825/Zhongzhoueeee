@@ -5,7 +5,6 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,38 +15,6 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], qualifiers = "mdpi")
 class ThemeGridHeightLimitTest {
-    @Test
-    fun gridGivesTheActionPanelOnlyItsMissingHeight() {
-        assertEquals(
-            354,
-            themeGridHeightAfterActionPanelExpansion(
-                maxGridHeightPx = 505,
-                visibleActionPanelHeightPx = 209,
-                desiredActionPanelHeightPx = 360,
-            ),
-        )
-        assertEquals(
-            354,
-            themeGridHeightAfterActionPanelExpansion(
-                maxGridHeightPx = 505,
-                visibleActionPanelHeightPx = 209,
-                desiredActionPanelHeightPx = 360,
-            ),
-        )
-    }
-
-    @Test
-    fun gridHeightNeverBecomesNegativeWhenActionsNeedMoreSpaceThanTheGridHas() {
-        assertEquals(
-            0,
-            themeGridHeightAfterActionPanelExpansion(
-                maxGridHeightPx = 80,
-                visibleActionPanelHeightPx = 90,
-                desiredActionPanelHeightPx = 240,
-            ),
-        )
-    }
-
     @Test
     fun largeThemeGridStaysScrollableWithinTheDialogHeightLimit() {
         val context = RuntimeEnvironment.getApplication()

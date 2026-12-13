@@ -22,6 +22,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.graphics.withClip
 import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
 import com.google.android.material.card.MaterialCardView
@@ -43,7 +44,7 @@ import splitties.views.dsl.core.wrapContent
 import java.io.File
 
 /**
- * 统一主题家族卡片：双模主题左右并排渲染亮/暗微型键盘缩略图，
+ * 双模主题在同一幅键盘缩略图上沿对角线展示浅深配色，
  * 右上角提供圆形 `⋮` 菜单入口，下方展示统一主题名与副标题。
  */
 class ThemeFamilyCardUi(
@@ -55,16 +56,7 @@ class ThemeFamilyCardUi(
     private var loadJob: Job? = null
     private var bindGeneration = 0L
 
-    private val lightPane = MiniKeyboardThumbView(ctx)
-    private val darkPane = MiniKeyboardThumbView(ctx)
-    private val paneDivider = View(ctx)
-
-    private val panesRow = LinearLayout(ctx).apply {
-        orientation = LinearLayout.HORIZONTAL
-        addView(lightPane, LinearLayout.LayoutParams(0, matchParent, 1f))
-        addView(paneDivider, LinearLayout.LayoutParams(ctx.dp(3), matchParent))
-        addView(darkPane, LinearLayout.LayoutParams(0, matchParent, 1f))
-    }
+    private val thumbnail = MiniKeyboardThumbView(ctx)
 
     val moreButton = ImageView(ctx).apply {
         setImageResource(R.drawable.ic_baseline_more_horiz_24)
@@ -95,7 +87,7 @@ class ThemeFamilyCardUi(
     }
 
     private val previewFrame = FrameLayout(ctx).apply {
-        addView(panesRow, FrameLayout.LayoutParams(matchParent, matchParent))
+        addView(thumbnail, FrameLayout.LayoutParams(matchParent, matchParent))
         addView(moreButton, FrameLayout.LayoutParams(ctx.dp(26), ctx.dp(26)).apply {
             gravity = Gravity.TOP or Gravity.END
             topMargin = ctx.dp(4)
@@ -157,6 +149,7 @@ class ThemeFamilyCardUi(
         family: ThemeFamily,
         selected: Boolean,
         deletionMode: Boolean,
+        showMore: Boolean = true,
         onClick: () -> Unit,
         onMoreClick: (View) -> Unit,
     ) {
@@ -175,48 +168,25 @@ class ThemeFamilyCardUi(
         root.isEnabled = enabled
         root.isSelected = selected
         card.isEnabled = enabled
-        moreButton.isVisible = !deletionMode
+        moreButton.isVisible = showMore && !deletionMode
         selectionIndicator.isVisible = deletionMode && enabled
         selectionIndicator.isChecked = selected
         ViewCompat.setStateDescription(root, if (deletionMode && !enabled) {
             ctx.getString(R.string.theme_batch_delete_unavailable)
         } else null)
 
-        if (family.isDualMode) {
-            lightPane.isVisible = true
-            paneDivider.isVisible = true
-            darkPane.isVisible = true
-            lightPane.setTheme(family.light!!, null)
-            darkPane.setTheme(family.dark!!, null)
-        } else {
-            lightPane.isVisible = true
-            paneDivider.isVisible = false
-            darkPane.isVisible = false
-            lightPane.setTheme(family.primaryTheme, null)
-        }
-
-        val lightBgFile = (family.light as? Theme.Custom)?.backgroundImage?.croppedFilePath
-        val darkBgFile = (family.dark as? Theme.Custom)?.backgroundImage?.croppedFilePath
-        val singleBgFile = if (!family.isDualMode) {
-            (family.primaryTheme as? Theme.Custom)?.backgroundImage?.croppedFilePath
-        } else null
-
-        if (lightBgFile != null || darkBgFile != null || singleBgFile != null) {
+        val primary = family.primaryTheme
+        val secondary = family.dark.takeIf { family.isDualMode }
+        thumbnail.setThemes(primary, secondary)
+        val primaryPath = (primary as? Theme.Custom)?.backgroundImage?.croppedFilePath
+        val secondaryPath = (secondary as? Theme.Custom)?.backgroundImage?.croppedFilePath
+        if (primaryPath != null || secondaryPath != null) {
             loadJob = scope.launch {
-                val (bmp1, bmp2) = withContext(Dispatchers.IO) {
-                    if (family.isDualMode) {
-                        loadCachedThumb(lightBgFile) to loadCachedThumb(darkBgFile)
-                    } else {
-                        loadCachedThumb(singleBgFile) to null
-                    }
+                val (primaryImage, secondaryImage) = withContext(Dispatchers.IO) {
+                    loadCachedThumb(primaryPath) to loadCachedThumb(secondaryPath)
                 }
                 if (gen != bindGeneration) return@launch
-                if (family.isDualMode) {
-                    if (bmp1 != null) lightPane.setTheme(family.light!!, bmp1)
-                    if (bmp2 != null) darkPane.setTheme(family.dark!!, bmp2)
-                } else if (bmp1 != null) {
-                    lightPane.setTheme(family.primaryTheme, bmp1)
-                }
+                thumbnail.setThemes(primary, secondary, primaryImage, secondaryImage)
             }
         }
 
@@ -253,41 +223,61 @@ class ThemeFamilyCardUi(
     }
 }
 
-/**
- * 轻量高性能微型键盘缩略图画布：直接绘制背景、工具栏、三排按键、空格与高亮回车键，
- * 保证横向快速滑动和双拼缩略图 60fps 零卡顿。
- */
 private class MiniKeyboardThumbView(context: Context) : View(context) {
-    private var theme: Theme? = null
-    private var bgBitmap: Bitmap? = null
+    private var primary: Theme? = null
+    private var secondary: Theme? = null
+    private var primaryImage: Bitmap? = null
+    private var secondaryImage: Bitmap? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val clipPath = Path()
+    private val lowerLeft = Path()
+    private val upperRight = Path()
     private val bounds = RectF()
     private val cell = RectF()
     private val cornerRadius = context.dp(8).toFloat()
 
-    fun setTheme(newTheme: Theme, bitmap: Bitmap?) {
-        theme = newTheme
-        bgBitmap = bitmap
+    fun setThemes(primary: Theme, secondary: Theme?, primaryImage: Bitmap? = null, secondaryImage: Bitmap? = null) {
+        this.primary = primary
+        this.secondary = secondary
+        this.primaryImage = primaryImage
+        this.secondaryImage = secondaryImage
         invalidate()
     }
 
-    override fun onDraw(canvas: Canvas) {
-        val t = theme ?: return
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
-
-        bounds.set(0f, 0f, w, h)
-        clipPath.reset()
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        bounds.set(0f, 0f, w.toFloat(), h.toFloat())
+        clipPath.rewind()
         clipPath.addRoundRect(bounds, cornerRadius, cornerRadius, Path.Direction.CW)
-        val save = canvas.save()
-        canvas.clipPath(clipPath)
+        lowerLeft.rewind()
+        lowerLeft.moveTo(0f, 0f)
+        lowerLeft.lineTo(bounds.right, bounds.bottom)
+        lowerLeft.lineTo(0f, bounds.bottom)
+        lowerLeft.close()
+        upperRight.rewind()
+        upperRight.moveTo(0f, 0f)
+        upperRight.lineTo(bounds.right, 0f)
+        upperRight.lineTo(bounds.right, bounds.bottom)
+        upperRight.close()
+    }
 
+    override fun onDraw(canvas: Canvas) {
+        val first = primary ?: return
+        val second = secondary
+        canvas.withClip(clipPath) {
+            if (second == null) drawKeyboard(this, first, primaryImage)
+            else {
+                withClip(lowerLeft) { drawKeyboard(this, first, primaryImage) }
+                withClip(upperRight) { drawKeyboard(this, second, secondaryImage) }
+            }
+        }
+    }
+
+    private fun drawKeyboard(canvas: Canvas, t: Theme, bmp: Bitmap?) {
+        val w = bounds.width()
+        val h = bounds.height()
         // 1. 背景色或背景图
         paint.color = t.keyboardColor
         canvas.drawRect(bounds, paint)
-        val bmp = bgBitmap
         if (bmp != null && !bmp.isRecycled) {
             val scale = maxOf(w / bmp.width, h / bmp.height)
             val dw = bmp.width * scale
@@ -350,7 +340,5 @@ private class MiniKeyboardThumbView(context: Context) : View(context) {
         val ex = sx + spaceW + gapX
         cell.set(ex, y4, ex + enterW, y4 + rowH)
         canvas.drawRoundRect(cell, keyR, keyR, paint)
-
-        canvas.restoreToCount(save)
     }
 }

@@ -93,7 +93,7 @@ class ClipboardSearchPanelTest {
         service.editorSession.start(EditorSessionTracker.Editor("fixture.app", 1, 1, 0), false)
         service.fcitx = object : FcitxConnection {
             override val lifecycleScope get() = engineJobs
-            override fun <T> runImmediately(block: suspend FcitxAPI.() -> T): T = error("No native runtime in this panel fixture")
+            override fun <T> runImmediately(block: org.fcitx.fcitx5.android.core.FcitxImmediateState.() -> T): T = error("No native runtime in this panel fixture")
             override suspend fun <T> runOnReady(block: suspend FcitxAPI.() -> T): T = error("No native runtime in this panel fixture")
             override fun runIfReady(block: suspend FcitxAPI.() -> Unit) = Unit
         }

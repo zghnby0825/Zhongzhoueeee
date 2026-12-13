@@ -45,9 +45,20 @@ internal class DirectRimeProfileOperations(
         } catch (e: Exception) { config.error = e.message.orEmpty(); throw e }
     }
 
-    fun installImported(transaction: RimeProfileImportTransaction) {
+    /** Extract into private staging without touching repository registration or the live namespace. */
+    fun stageImported(transaction: RimeProfileImportTransaction) {
         try {
-            val target = transaction.install()
+            transaction.stage()
+        } catch (e: Exception) {
+            transaction.recoverAfterFailure()
+            throw e
+        }
+    }
+
+    /** Publish staging, then register and activate the imported profile in one owner commit. */
+    fun commitImported(transaction: RimeProfileImportTransaction) {
+        try {
+            val target = transaction.publishStaged()
             repository().profileMutationLease().use {
                 repository().requireBuiltinForProfileSwitch()
                 config.create(transaction.name, target.absolutePath)
@@ -55,14 +66,24 @@ internal class DirectRimeProfileOperations(
                 val previous = config.current
                 try { config.switch(transaction.name); restart() }
                 catch (e: Exception) {
-                    config.switch(previous)
-                    restart()
+                    try {
+                        config.switch(previous)
+                        restart()
+                    } catch (recovery: Throwable) {
+                        if (recovery !== e) recovery.addSuppressed(e)
+                        throw recovery
+                    }
                     throw e
                 }
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             transaction.recoverAfterFailure()
             throw e
         }
+    }
+
+    fun installImported(transaction: RimeProfileImportTransaction) {
+        stageImported(transaction)
+        commitImported(transaction)
     }
 }

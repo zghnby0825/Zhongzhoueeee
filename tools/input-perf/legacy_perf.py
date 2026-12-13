@@ -16,7 +16,7 @@ def device_arguments(parser):
     parser.add_argument('--serial', required=True)
     parser.add_argument('--expected-avd-name', required=True)
     parser.add_argument('--allow-destructive-reset', action='store_true',
-                        help='Acknowledge installation, app-data resets and device-setting changes')
+                        help='Allow benchmark APK installation, replacement of differently signed benchmark packages, data resets and device-setting changes on this disposable AVD')
     parser.add_argument('--adb', default='adb')
 
 
@@ -34,18 +34,37 @@ class Device:
             raise ValueError('Connected serial does not match --serial')
         if self('get-state').stdout.strip() != 'device':
             raise ValueError('The named emulator is not online')
-        names = self('emu', 'avd', 'name').stdout.strip().splitlines()
+        # Windows emulator-console output can use CR-CR-LF, which universal
+        # newline decoding turns into empty lines. Compare every nonempty field.
+        names = [line.strip() for line in self('emu', 'avd', 'name').stdout.splitlines() if line.strip()]
         if names and names[-1] == 'OK':
             names.pop()
         if names != [args.expected_avd_name]:
             raise ValueError('AVD name does not match --expected-avd-name; no device changes made')
+        self.avd_name = args.expected_avd_name
 
     def command(self, *parts):
         return [self.executable, '-s', self.serial, *map(str, parts)]
 
+    def install_pair(self, identity, app, tests):
+        for package, apk in ((identity['package'], app), (identity['test_package'], tests)):
+            result = self('install', '-r', apk, check=False)
+            if result.returncode == 0:
+                continue
+            message = (result.stdout or '') + (result.stderr or '')
+            if ('INSTALL_FAILED_UPDATE_INCOMPATIBLE' not in message or
+                    self.serial == 'emulator-5574' or self.avd_name == 'rime'):
+                raise RuntimeError(f'Could not install {apk}: {message}')
+            self('uninstall', package)
+            self('install', '-r', apk)
+
     def __call__(self, *parts, check=True, timeout=900, input=None):
-        return subprocess.run(self.command(*parts), input=input, text=True,
-                              capture_output=True, check=check, timeout=timeout)
+        try:
+            return subprocess.run(self.command(*parts), input=input, text=True,
+                                  capture_output=True, check=check, timeout=timeout)
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(f"ADB command failed ({error.returncode}): {error.cmd!r}\n"
+                               f"stdout: {error.stdout or ''}\nstderr: {error.stderr or ''}") from error
 
 
 def find_aapt():

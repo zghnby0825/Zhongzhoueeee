@@ -17,6 +17,8 @@ def build_parser():
     parser.add_argument('--expected-avd-name', required=True, help='AVD name to verify before changing the device')
     parser.add_argument('--allow-destructive-reset', action='store_true',
                         help='Explicitly authorize uninstalling/resetting benchmark apps and changing settings on this named test AVD; never use on a personal or long-lived AVD')
+    parser.add_argument('--keep-installed', action='store_true',
+                        help='Use install -r without uninstalling; signatures must match; app-data reset still requires explicit authorization')
     parser.add_argument('--apks', type=Path, required=True)
     parser.add_argument('--fixture', type=Path, required=True)
     parser.add_argument('--host', type=Path, required=True)
@@ -50,7 +52,9 @@ class Adb:
             raise RuntimeError('Connected serial does not match --serial')
         if self('get-state').stdout.strip() != 'device':
             raise RuntimeError('The named emulator is not online')
-        lines = self('emu', 'avd', 'name').stdout.strip().splitlines()
+        # Windows emulator-console output can use CR-CR-LF, which universal
+        # newline decoding turns into empty lines. Compare every nonempty field.
+        lines = [line.strip() for line in self('emu', 'avd', 'name').stdout.splitlines() if line.strip()]
         if lines and lines[-1] == 'OK':
             lines.pop()
         if lines != [expected_name]:
@@ -159,6 +163,9 @@ def run(args):
         'harness_sha256':record['harness_sha256'],'neutral_host_sha256':hashlib.sha256(args.host.read_bytes()).hexdigest(),
         'serial':args.serial,'expected_avd_name':args.expected_avd_name,'allow_destructive_reset':True},indent=2)+'\n')
     host = 'io.github.sandyyur.inputbench'
+    idle_ime = 'com.android.inputmethod.latin/.LatinIME'
+    if idle_ime not in adb('shell', 'ime', 'list', '-s').stdout.splitlines():
+        raise RuntimeError('The AOSP stock IME is required to isolate fresh-process trials')
 
     active_trace = None
     def preserve_failed_trace():
@@ -179,6 +186,7 @@ def run(args):
         adb('shell', 'settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '1')
         adb('shell', 'settings', 'put', 'system', 'screen_off_timeout', '1800000')
         adb('install', '-r', args.host)
+        adb('shell', 'pm', 'clear', host)
         adb('push', args.fixture, '/data/local/tmp/candidate-fixture.zip')
         results = {}
         installed_products = set()
@@ -187,8 +195,9 @@ def run(args):
             revision = (args.apks / (label + '-commit.txt')).read_text().strip()
             # Reference APKs may have a different CI debug signer. Never upgrade across
             # signers or inherit the previous product's profile on this explicitly authorized test AVD.
-            adb('uninstall', package + '.test', check=False)
-            adb('uninstall', package, check=False)
+            if not args.keep_installed:
+                adb('uninstall', package + '.test', check=False)
+                adb('uninstall', package, check=False)
             adb('install', '-r', args.apks / (label + '.apk'))
             adb('install', '-r', args.apks / (label + '-tests.apk'))
             installed_products.add(package)
@@ -208,8 +217,14 @@ def run(args):
             trials = []
             for trial in range(args.trials):
                 print(f'Testing {label} fresh process {trial + 1}', flush=True)
+                adb('shell', 'ime', 'set', idle_ime)
+                if adb('shell', 'settings', 'get', 'secure', 'default_input_method').stdout.strip() != idle_ime:
+                    raise RuntimeError('Device did not select the stock IME before process reset')
+                # BenchHost keeps editor/collectors only in memory and replaces its
+                # dump on request. A fresh process is sufficient here: pm clear
+                # broadcasts can wake DocumentsUI and restart the IME provider
+                # before instrumentation applies --no-hidden-api-checks.
                 adb('shell', 'am', 'force-stop', host)
-                adb('shell', 'pm', 'clear', host)
                 for installed_package in sorted(installed_products):
                     adb('shell', 'am', 'force-stop', installed_package)
                 adb('logcat', '-c')
@@ -239,11 +254,17 @@ def run(args):
                     (args.output / (label + "-" + str(trial + 1) + ".trace-config.txt")).write_text(config)
                 prefix = args.output / f'{label}-{trial + 1}'
                 if trace_pid: active_trace=(trace_pid,remote_trace,prefix.with_suffix('.perfetto-trace'))
+                adb('shell', 'run-as', package, 'rm', '-f', 'files/candidate-taps.json')
                 run, passed = adb.instrument(package, 'replay', revision)
                 prefix = args.output / f'{label}-{trial + 1}'
                 prefix.with_suffix('.instrumentation.txt').write_text(run.stdout + run.stderr)
                 prefix.with_suffix('.logcat.txt').write_text(adb('logcat', '-d', '-v', 'threadtime').stdout)
                 if not passed:
+                    raw = adb('shell', 'run-as', package, 'cat', 'files/candidate-taps.json', check=False)
+                    if raw.returncode == 0 and raw.stdout.strip():
+                        prefix.with_suffix('.ime-failed.json').write_text(raw.stdout)
+                    else:
+                        prefix.with_suffix('.ime-failed-unavailable.txt').write_text(raw.stdout + raw.stderr)
                     raise RuntimeError(f'{label} trial {trial + 1} failed')
                 ime = json.loads(adb('shell', 'run-as', package, 'cat', 'files/candidate-taps.json').stdout)
                 # Preserve original IME evidence even when the new stimulus policy fails.

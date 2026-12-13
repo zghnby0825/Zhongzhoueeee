@@ -2,6 +2,8 @@
 package org.fcitx.fcitx5.android.ui.main.settings.icon
 
 import android.content.Context
+import android.app.Activity
+import android.os.Looper
 import android.graphics.Color
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -12,11 +14,17 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
+import com.google.android.material.textfield.TextInputLayout
 import org.fcitx.fcitx5.android.FcitxApplication
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.prefs.SettingsUiPreferences
+import org.fcitx.fcitx5.android.data.theme.IconTheme
+import org.fcitx.fcitx5.android.data.theme.IconThemeManager
+import org.fcitx.fcitx5.android.ui.main.settings.behavior.dialog.KeyboardEditorUiBuilder
 import org.fcitx.fcitx5.android.utils.settingsColor
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.editor.EditorApplicationShadow
 import org.junit.After
@@ -174,6 +182,116 @@ class IconThemeEditorPreviewTest {
 
     private fun descendants(view: View): List<View> = listOf(view) +
         if (view is ViewGroup) (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
+
+    private fun awaitPreview(condition: () -> Boolean) {
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+        while (!condition() && System.nanoTime() < deadline) {
+            org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+        assertTrue(condition())
+    }
+
+    @Test fun layoutDropdownPreviewsTheActiveThemeAndClearsArtworkWhenRowsAreReused() {
+        val previous = IconThemeManager.activeTheme
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val ctx = context()
+        val host = FrameLayout(ctx)
+        controller.get().setContentView(host)
+        try {
+            IconThemeManager.selectTheme(IconTheme(name = "picker", icons = mapOf(
+                "custom.png" to png(), "custom.svg" to svg.replace("#5c6b89", "#222222"), "custom.invalid" to brokenSvg,
+                "keys.letter.a" to svg, "toolbar.more" to "好"
+            ), disabledCategories = setOf(IconTheme.CATEGORY_LETTERS)))
+            val input = KeyboardEditorUiBuilder(ctx).createIconSlotField(LinearLayout(ctx), "SpaceKey", "")
+                as android.widget.AutoCompleteTextView
+            val adapter = input.adapter as IconSlotPreviewAdapter
+            assertEquals("keys.space", adapter.getItem(0))
+            val row = adapter.getView(0, null, host)
+            host.addView(row)
+            val icon = descendants(row).filterIsInstance<ImageView>().single()
+            fun bind(slot: String) = adapter.getView(adapter.getPosition(slot), row, host)
+            fun displays(text: String) = descendants(row).filterIsInstance<TextView>()
+                .any { it.visibility == View.VISIBLE && it.text.toString() == text }
+            assertNotNull(icon.drawable)
+            assertTrue(displays(ctx.getString(R.string.layout_editor_icon_slot_reference)))
+            bind("custom.png")
+            awaitPreview { icon.drawable is BitmapDrawable }
+            assertNull(icon.imageTintList)
+            val bitmap = (icon.drawable as BitmapDrawable).bitmap
+            assertEquals(Color.RED, bitmap.getPixel(bitmap.width / 2, bitmap.height / 2))
+            bind("custom.svg")
+            awaitPreview { icon.drawable is BitmapDrawable }
+            assertNotNull(icon.imageTintList)
+            bind("custom.invalid")
+            awaitPreview { displays(ctx.getString(R.string.layout_editor_icon_slot_invalid)) }
+            assertNull(icon.drawable)
+            bind("custom.png")
+            bind("keys.letter.a")
+            org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertNull(icon.drawable)
+            assertTrue(displays("A"))
+            assertTrue(displays(ctx.getString(R.string.layout_editor_icon_slot_disabled)))
+            bind("toolbar.more")
+            assertTrue(displays("好"))
+            assertTrue(displays(ctx.getString(R.string.layout_editor_icon_slot_text)))
+        } finally {
+            controller.pause().stop().destroy()
+            IconThemeManager.selectTheme(previous)
+        }
+    }
+
+    @Test fun selectedSlotShowsTheSameArtworkAsTheMenuAndUpdatesWhileEditing() {
+        val previous = IconThemeManager.activeTheme
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val host = LinearLayout(context(dark = true))
+        try {
+            val theme = IconTheme(name = "field preview", icons = mapOf(
+                "keys.space" to png(), "custom.svg" to svg.replace("#5c6b89", "#222222")
+            ), keyIconScale = 2f, spaceIconScale = 2f)
+            IconThemeManager.selectTheme(theme)
+            val input = KeyboardEditorUiBuilder(host.context).createIconSlotField(host, "SpaceKey", "keys.space")
+                as android.widget.AutoCompleteTextView
+            val field = host.getChildAt(0) as TextInputLayout
+            controller.get().setContentView(host)
+
+            fun centerPixel(): Int? = field.startIconDrawable?.let { drawable ->
+                val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+                drawable.setBounds(0, 0, 32, 32)
+                drawable.draw(Canvas(bitmap))
+                bitmap.getPixel(16, 16).also { bitmap.recycle() }
+            }
+
+            awaitPreview { centerPixel() == Color.RED }
+            assertEquals(32, field.startIconDrawable!!.intrinsicWidth)
+            assertTrue(field.startIconDrawable!!.intrinsicHeight <= 32)
+            assertEquals("keys.space", input.text.toString())
+
+            input.setText("custom.svg", false)
+            val ink = field.context.settingsColor(com.google.android.material.R.attr.colorOnSurface)
+            awaitPreview { centerPixel() == ink }
+            assertEquals("custom.svg", input.text.toString())
+
+            IconThemeManager.selectTheme(theme.copy(icons = theme.icons + ("custom.svg" to png())))
+            awaitPreview { centerPixel() == Color.RED }
+
+            input.setText("keys.backspace", false)
+            assertNotNull(field.startIconDrawable)
+            input.setText("keys.letter.a", false)
+            assertNotNull(field.startIconDrawable)
+
+            input.setText("keys.space", false)
+            input.setText("unknown.slot", false)
+            org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertNull(field.startIconDrawable)
+            assertEquals("unknown.slot", input.text.toString())
+            input.text.clear()
+            assertNull(field.startIconDrawable)
+        } finally {
+            controller.pause().stop().destroy()
+            IconThemeManager.selectTheme(previous)
+        }
+    }
 
     @Test fun openingAndConfirmingEditorKeepsOriginalInlineSvgIncludingInvalidSource() {
         val controller = Robolectric.buildActivity(IconThemeEditorActivity::class.java).setup()

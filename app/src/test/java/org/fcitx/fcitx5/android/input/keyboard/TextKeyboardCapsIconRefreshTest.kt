@@ -2,9 +2,13 @@
 package org.fcitx.fcitx5.android.input.keyboard
 
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
+import android.view.View
+import androidx.core.view.allViews
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.fcitx.fcitx5.android.FcitxApplication
+import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.core.InputMethodEntry
 import org.fcitx.fcitx5.android.data.prefs.SplitKeyboardStateManager
 import org.fcitx.fcitx5.android.data.theme.IconTheme
@@ -76,6 +80,51 @@ class TextKeyboardCapsIconRefreshTest {
     @After
     fun restoreTheme() {
         IconThemeManager.selectTheme(IconThemeManager.iconThemes.first())
+    }
+
+    @Test fun explicitLayoutGraphicsSurviveStateUpdatesAndMissingGraphicsFallBack() {
+        val customLayout = Json.parseToJsonElement("""{"default":[[
+            {"type":"CapsKey","iconSlot":"custom.logo"},
+            {"type":"ReturnKey","iconSlot":"custom.logo"},
+            {"type":"LanguageKey","iconSlot":"custom.logo"},
+            {"type":"SpaceKey","iconSlot":"custom.logo"}
+        ]]}""").jsonObject
+        val states = theme("fallback", "#FF0000", "#00FF00", "#0000FF")
+        val fallback = states.copy(icons = states.icons + ("keys.language_ascii" to svg("#FFFF00")))
+        val custom = fallback.copy(name = "layout icons", icons = fallback.icons + ("custom.logo" to svg("#FF00FF")))
+        IconThemeManager.selectTheme(custom)
+        val context = RuntimeEnvironment.getApplication()
+        SplitKeyboardStateManager.init(context)
+        val ime = InputMethodEntry("Scheme")
+        TextKeyboard.withPreviewLayout(customLayout) {
+            val keyboard = TextKeyboard(context, ThemePreset.PixelLight, initialIme = ime, isPreview = true)
+            try {
+                keyboard.onInputMethodUpdate(ime)
+                keyboard.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY))
+                keyboard.layout(0, 0, 400, 100)
+                fun key(id: Int) = keyboard.allViews.filterIsInstance<KeyView>().single { it.tag == id }
+                fun image(id: Int) = (key(id) as ImageKeyView).img
+                keyboard.capsOnce()
+                (key(R.id.button_lang) as ImageKeyView).setAsciiMode(true)
+                keyboard.onReturnDrawableUpdate(R.drawable.ic_baseline_keyboard_24)
+                keyboard.onReturnDrawableOverride(ColorDrawable(android.graphics.Color.YELLOW))
+                for (id in listOf(R.id.button_caps, R.id.button_return, R.id.button_lang)) {
+                    val bitmap = (image(id).drawable as BitmapDrawable).bitmap
+                    assertEquals(0xFFFF00FF.toInt(), bitmap.getPixel(bitmap.width / 2, bitmap.height / 2))
+                }
+                val space = key(R.id.button_space) as IconTextKeyView
+                assertEquals(View.GONE, space.mainText.visibility)
+                IconThemeManager.selectTheme(fallback)
+                keyboard.refreshIconTheme()
+                assertEquals(0xFF00FF00.toInt(), keyboard.capsPixel())
+                assertEquals(View.VISIBLE, space.mainText.visibility)
+                val ascii = (image(R.id.button_lang).drawable as BitmapDrawable).bitmap
+                assertEquals(0xFFFFFF00.toInt(), ascii.getPixel(ascii.width / 2, ascii.height / 2))
+                keyboard.onReturnDrawableOverride(ColorDrawable(android.graphics.Color.YELLOW))
+                assertEquals(android.graphics.Color.YELLOW, (image(R.id.button_return).drawable as ColorDrawable).color)
+            } finally { keyboard.onDetach() }
+        }
     }
 
     @Test

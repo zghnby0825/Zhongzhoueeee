@@ -23,8 +23,7 @@ results = {}
 for label in ('before', 'after'):
     print('Testing ' + label, flush=True)
     package = identities[label]['package']
-    adb('install', '-r', args.apks / (label + '.apk'))
-    adb('install', '-r', args.apks / (label + '-tests.apk'))
+    adb.install_pair(identities[label], args.apks / (label + '.apk'), args.apks / (label + '-tests.apk'))
     adb('shell', 'am', 'force-stop', package)
     adb('shell', 'pm', 'clear', package)
     adb('shell', 'run-as', package, 'mkdir', '-p', 'files')

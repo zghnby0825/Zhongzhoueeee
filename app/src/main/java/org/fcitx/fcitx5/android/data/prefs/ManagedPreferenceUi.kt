@@ -149,6 +149,33 @@ abstract class ManagedPreferenceUi<T : Preference>(
         }
     }
 
+    /** 通用文本输入偏好项，用于让用户直接填写颜色十六进制值等自定义内容。 */
+    class EditTextString(
+        @StringRes
+        val title: Int,
+        key: String,
+        val defaultValue: String,
+        @StringRes
+        val summary: Int? = null,
+        enableUiOn: (() -> Boolean)? = null
+    ) : ManagedPreferenceUi<EditTextPreference>(key, enableUiOn) {
+        override fun createUi(context: Context) = EditTextPreference(context).apply {
+            key = this@EditTextString.key
+            isIconSpaceReserved = false
+            isSingleLineTitle = false
+            // 不能先设 summaryProvider 再调 setSummary()：AndroidX Preference 会抛
+            // 「Preference already has a SummaryProvider set」。把说明文字拼进自定义 provider。
+            summaryProvider = Preference.SummaryProvider<EditTextPreference> { pref ->
+                val value = pref.text ?: this@EditTextString.defaultValue
+                val hint = this@EditTextString.summary?.let { context.getString(it) }
+                if (hint.isNullOrEmpty()) value else "$hint: $value"
+            }
+            setDefaultValue(this@EditTextString.defaultValue)
+            setTitle(this@EditTextString.title)
+            setDialogTitle(this@EditTextString.title)
+        }
+    }
+
     class SeekBarInt(
         @StringRes
         val title: Int,

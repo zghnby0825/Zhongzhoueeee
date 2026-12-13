@@ -71,6 +71,8 @@ class DirectRimeMaintenanceCoordinatorTest {
         init { gate.running(); gate.prepare(1, true); gate.resolve(1, true) }
         override val inputSession get() = epoch.get()
         private fun checkOwner() = assertSame(ownerThread.get(), Thread.currentThread())
+        fun requireOwnerThread() = checkOwner()
+        fun isOwnerThread(thread: Thread) = thread === ownerThread.get()
 
         override fun enterMaintenance(): Pair<Long, Binding?> {
             enters.incrementAndGet()
@@ -92,7 +94,7 @@ class DirectRimeMaintenanceCoordinatorTest {
             gate.running(started)
             calls += "leave:$inputSession"
         }
-        override suspend fun onOwner(operation: () -> Unit) = withContext(dispatcher) {
+        override suspend fun <T> onOwner(operation: () -> T): T = withContext(dispatcher) {
             checkOwner()
             ownerJob = currentCoroutineContext()[Job]
             ownerContextsActive += currentCoroutineContext().isActive
@@ -543,4 +545,420 @@ class DirectRimeMaintenanceCoordinatorTest {
         assertFalse(fixture.maintenance)
         assertFalse(fixture.gate.canProcess())
     }
+
+    @Test fun stagedWorkKeepsInputAliveOutsideOwnerThenUsesTheOrdinaryBarrier() = exercise { fixture ->
+        val stageEntered = CountDownLatch(1)
+        val releaseStage = CountDownLatch(1)
+        val stageThread = AtomicReference<Thread>()
+        val operation = async(Dispatchers.Default) {
+            fixture.coordinator.runStaged(
+                prologue = {
+                    fixture.requireOwnerThread()
+                    fixture.calls += "prologue"
+                    "target"
+                },
+                stage = { value ->
+                    stageThread.set(Thread.currentThread())
+                    fixture.calls += "stage:$value"
+                    stageEntered.countDown()
+                    check(releaseStage.await(5, TimeUnit.SECONDS))
+                    "staged"
+                },
+                revalidate = { value, staged ->
+                    fixture.requireOwnerThread()
+                    fixture.calls += "revalidate:$value:$staged"
+                },
+                commit = { value, staged ->
+                    fixture.requireOwnerThread()
+                    fixture.calls += "commit:$value:$staged"
+                },
+                abandon = { fail("successful stage must not be abandoned") },
+            )
+        }
+        try {
+            assertTrue(stageEntered.await(5, TimeUnit.SECONDS))
+            withTimeout(1_000) {
+                fixture.onOwner { fixture.calls += "owner-during-stage" }
+            }
+            assertTrue(fixture.calls.contains("owner-during-stage"))
+            assertEquals(0, fixture.enters.get())
+            assertEquals(1L, fixture.inputSession)
+            assertTrue(fixture.gate.canProcess())
+            releaseStage.countDown()
+            withTimeout(5_000) { operation.await() }
+            assertFalse(fixture.isOwnerThread(checkNotNull(stageThread.get())))
+            assertEquals(1, fixture.enters.get())
+            assertTrue(fixture.gate.canProcess())
+            assertTrue(fixture.calls.indexOf("prologue") < fixture.calls.indexOf("stage:target"))
+            assertTrue(fixture.calls.indexOf("stage:target") < fixture.calls.indexOf("enter:2"))
+            assertTrue(fixture.calls.indexOf("enter:2") < fixture.calls.indexOf("clear:2"))
+            assertTrue(fixture.calls.indexOf("clear:2") < fixture.calls.indexOf("status:2"))
+            assertTrue(fixture.calls.indexOf("status:2") < fixture.calls.indexOf("revalidate:target:staged"))
+            assertTrue(fixture.calls.indexOf("revalidate:target:staged") < fixture.calls.indexOf("commit:target:staged"))
+            assertTrue(fixture.calls.indexOf("commit:target:staged") < fixture.calls.indexOf("refresh"))
+            assertTrue(fixture.calls.indexOf("refresh") < fixture.calls.indexOf("complete"))
+        } finally {
+            releaseStage.countDown()
+            operation.cancelAndJoin()
+        }
+    }
+
+    @Test fun failedStageCleanupDoesNotBlockTheCallerOrOwner() = exerciseAbandonDispatch()
+
+    @Test fun revalidationCleanupLeavesMaintenanceBeforeReleasingTheLease() =
+        exerciseAbandonDispatch(failRevalidation = true)
+
+    @Test fun cancelledStageCleanupFinishesOffCallerBeforeReleasingTheLease() =
+        exerciseAbandonDispatch(cancelStage = true)
+
+    private fun exerciseAbandonDispatch(cancelStage: Boolean = false, failRevalidation: Boolean = false) = exercise { fixture ->
+        val caller = Executors.newSingleThreadExecutor {
+            Thread(it, "maintenance-fixture-caller")
+        }.asCoroutineDispatcher()
+        val callerThread = AtomicReference<Thread>()
+        val cleanupThread = AtomicReference<Thread>()
+        val stageEntered = CountDownLatch(1)
+        val releaseStage = CountDownLatch(1)
+        val cleanupEntered = CountDownLatch(1)
+        val releaseCleanup = CountDownLatch(1)
+        val leaseEvents = CopyOnWriteArrayList<String>()
+        val original = Failure("precommit failed")
+        val cleanupFailure = Failure("cleanup failed")
+        val operation = async(caller) {
+            callerThread.set(Thread.currentThread())
+            fixture.coordinator.runStaged<String, String>(
+                controlPlaneLease = {
+                    leaseEvents += "acquire"
+                    AutoCloseable { leaseEvents += "close" }
+                },
+                prologue = { "prepared" },
+                stage = {
+                    stageEntered.countDown()
+                    if (cancelStage) check(releaseStage.await(10, TimeUnit.SECONDS))
+                    else if (!failRevalidation) throw original
+                    "staged"
+                },
+                revalidate = { _, _ -> if (failRevalidation) throw original },
+                commit = { _, _ -> fail("commit must not run after failure or cancellation") },
+                abandon = {
+                    assertEquals("prepared", it)
+                    cleanupThread.set(Thread.currentThread())
+                    leaseEvents += "abandon-start"
+                    cleanupEntered.countDown()
+                    check(releaseCleanup.await(10, TimeUnit.SECONDS))
+                    leaseEvents += "abandon-end"
+                    if (!cancelStage) throw cleanupFailure
+                },
+            )
+        }
+        try {
+            assertTrue(stageEntered.await(5, TimeUnit.SECONDS))
+            if (cancelStage) operation.cancel()
+            assertTrue(cleanupEntered.await(5, TimeUnit.SECONDS))
+            assertFalse(fixture.maintenance)
+            assertTrue(fixture.gate.canProcess())
+            assertEquals(if (failRevalidation) 1 else 0, fixture.enters.get())
+            assertEquals(fixture.enters.get(), fixture.leaves.get())
+            assertEquals(if (failRevalidation) 2L else 1L, fixture.inputSession)
+            assertEquals(listOf("acquire", "abandon-start"), leaseEvents.toList())
+            assertFalse("Cancellation must wait for cleanup to finish", operation.isCompleted)
+            withTimeout(1_000) {
+                withContext(caller) {
+                    assertSame(callerThread.get(), Thread.currentThread())
+                    assertNotSame(cleanupThread.get(), Thread.currentThread())
+                }
+                fixture.onOwner {
+                    assertFalse(fixture.isOwnerThread(checkNotNull(cleanupThread.get())))
+                    fixture.calls += "owner-during-cleanup"
+                }
+            }
+            releaseCleanup.countDown()
+            val actual = failure { withTimeout(5_000) { operation.await() } }
+            if (cancelStage) assertTrue(actual is CancellationException)
+            else {
+                assertSame(original, actual)
+                assertEquals(listOf(cleanupFailure), actual.suppressed.toList())
+            }
+            assertEquals(listOf("acquire", "abandon-start", "abandon-end", "close"), leaseEvents.toList())
+            assertTrue(fixture.calls.contains("owner-during-cleanup"))
+        } finally {
+            releaseStage.countDown()
+            releaseCleanup.countDown()
+            operation.cancelAndJoin()
+            caller.close()
+        }
+    }
+
+    @Test fun stageFailureAbandonsThePreparationWithoutTouchingTheEditor() = exercise { fixture ->
+        val original = Failure("stage failed")
+        val abandoned = CopyOnWriteArrayList<String>()
+        val leaseEvents = CopyOnWriteArrayList<String>()
+        val actual = failure {
+            fixture.coordinator.runStaged<String, String>(
+                controlPlaneLease = {
+                    leaseEvents += "acquire"
+                    AutoCloseable { leaseEvents += "close" }
+                },
+                prologue = { "prepared" },
+                stage = { throw original },
+                commit = { _, _ -> fail("commit must not run after a stage failure") },
+                abandon = { abandoned += it },
+            )
+        }
+        assertSame(original, actual)
+        assertEquals(listOf("prepared"), abandoned.toList())
+        assertEquals(listOf("acquire", "close"), leaseEvents.toList())
+        assertEquals(0, fixture.enters.get())
+        assertEquals(0, fixture.leaves.get())
+        assertTrue(fixture.failures.isEmpty())
+        assertEquals(1L, fixture.inputSession)
+        assertTrue(fixture.gate.canProcess())
+    }
+
+    @Test fun revalidationFailureUsesOrdinaryRecoveryAndAbandonsBeforeCommit() = exercise { fixture ->
+        val original = Failure("revalidation failed")
+        val abandoned = CopyOnWriteArrayList<String>()
+        val actual = failure {
+            fixture.coordinator.runStaged(
+                prologue = { "prepared" },
+                stage = { "staged" },
+                revalidate = { _, _ ->
+                    fixture.calls += "revalidate"
+                    throw original
+                },
+                commit = { _, _ -> fail("commit must not run after revalidation failure") },
+                abandon = {
+                    abandoned += it
+                    fixture.calls += "abandon"
+                },
+            )
+        }
+        assertSame(original, actual)
+        assertEquals(listOf("prepared"), abandoned.toList())
+        assertEquals(1, fixture.enters.get())
+        assertEquals(1, fixture.leaves.get())
+        assertSame(original, fixture.failures.single())
+        assertEquals(2L, fixture.inputSession)
+        assertTrue(fixture.gate.canProcess())
+        assertTrue(fixture.calls.indexOf("enter:2") < fixture.calls.indexOf("clear:2"))
+        assertTrue(fixture.calls.indexOf("clear:2") < fixture.calls.indexOf("revalidate"))
+        assertTrue(fixture.calls.indexOf("revalidate") < fixture.calls.indexOf("failed"))
+        assertTrue(fixture.calls.indexOf("leave:2") < fixture.calls.indexOf("abandon"))
+    }
+
+    @Test fun commitFailureUsesOrdinaryRecoveryWithoutAbandoningAfterTheCommitBoundary() = exercise { fixture ->
+        val original = Failure("commit failed")
+        val abandoned = CopyOnWriteArrayList<String>()
+        val actual = failure {
+            fixture.coordinator.runStaged(
+                prologue = { "prepared" },
+                stage = { "staged" },
+                commit = { _, _ -> throw original },
+                abandon = { abandoned += it },
+            )
+        }
+        assertSame(original, actual)
+        assertTrue(abandoned.isEmpty())
+        assertEquals(1, fixture.enters.get())
+        assertEquals(1, fixture.leaves.get())
+        assertSame(original, fixture.failures.single())
+        assertTrue(fixture.gate.canProcess())
+    }
+
+    @Test fun controlPlaneLeaseIsNotHeldWhileQueuedOnMaintenanceMutex() = exercise { fixture ->
+        val firstStageEntered = CountDownLatch(1)
+        val releaseFirstStage = CountDownLatch(1)
+        val leaseEvents = CopyOnWriteArrayList<String>()
+        fun lease(name: String): () -> AutoCloseable = {
+            leaseEvents += "acquire:$name"
+            AutoCloseable { leaseEvents += "close:$name" }
+        }
+        val first = async(Dispatchers.Default) {
+            fixture.coordinator.runStaged(
+                controlPlaneLease = lease("first"),
+                prologue = { "first-preparation" },
+                stage = {
+                    firstStageEntered.countDown()
+                    check(releaseFirstStage.await(5, TimeUnit.SECONDS))
+                    "first-staged"
+                },
+                commit = { _, _ -> },
+            )
+        }
+        try {
+            assertTrue(firstStageEntered.await(5, TimeUnit.SECONDS))
+            val second = async(Dispatchers.Default) {
+                fixture.coordinator.runStaged(
+                    controlPlaneLease = lease("second"),
+                    prologue = { "second-preparation" },
+                    stage = { "second-staged" },
+                    commit = { _, _ -> },
+                )
+            }
+            try {
+                delay(100)
+                assertEquals(listOf("acquire:first"), leaseEvents.toList())
+                releaseFirstStage.countDown()
+                withTimeout(5_000) {
+                    first.await()
+                    second.await()
+                }
+                assertEquals(listOf("acquire:first", "close:first", "acquire:second", "close:second"), leaseEvents.toList())
+            } finally {
+                second.cancelAndJoin()
+            }
+        } finally {
+            releaseFirstStage.countDown()
+            first.cancelAndJoin()
+        }
+    }
+
+    @Test fun cancellationDuringStageAbandonsWithoutEpochOrBarrier() = exercise { fixture ->
+        val stageEntered = CountDownLatch(1)
+        val releaseStage = CountDownLatch(1)
+        val abandoned = CopyOnWriteArrayList<String>()
+        val operation = async(Dispatchers.Default) {
+            fixture.coordinator.runStaged<String, String>(
+                prologue = { "prepared" },
+                stage = {
+                    stageEntered.countDown()
+                    check(releaseStage.await(5, TimeUnit.SECONDS))
+                    "staged"
+                },
+                commit = { _, _ -> fail("commit must not run after cancellation during staging") },
+                abandon = { abandoned += it },
+            )
+        }
+        try {
+            assertTrue(stageEntered.await(5, TimeUnit.SECONDS))
+            operation.cancel()
+            releaseStage.countDown()
+            val failure = runCatching { withTimeout(5_000) { operation.await() } }.exceptionOrNull()
+            assertTrue(failure is CancellationException)
+            assertEquals(listOf("prepared"), abandoned.toList())
+            assertEquals(0, fixture.enters.get())
+            assertEquals(0, fixture.leaves.get())
+            assertEquals(1L, fixture.inputSession)
+            assertTrue(fixture.gate.canProcess())
+        } finally {
+            releaseStage.countDown()
+            operation.cancelAndJoin()
+        }
+    }
+
+    @Test fun cancellationAfterCommitStartsStillFinishesCommitAndRecoveryBeforeCompleting() = exercise { fixture ->
+        val commitStarted = CountDownLatch(1)
+        val releaseCommit = CountDownLatch(1)
+        val operation = async(Dispatchers.Default) {
+            fixture.coordinator.runStaged(
+                prologue = { "prepared" },
+                stage = { "staged" },
+                commit = { _, _ ->
+                    fixture.calls += "commit-start"
+                    commitStarted.countDown()
+                    check(releaseCommit.await(5, TimeUnit.SECONDS))
+                    fixture.calls += "commit-end"
+                },
+                abandon = { fail("abandon must not run after the commit boundary") },
+            )
+        }
+        try {
+            assertTrue(commitStarted.await(5, TimeUnit.SECONDS))
+            operation.cancel()
+            releaseCommit.countDown()
+            val failure = runCatching { withTimeout(5_000) { operation.await() } }.exceptionOrNull()
+            assertTrue(failure is CancellationException)
+            assertEquals(1, fixture.enters.get())
+            assertEquals(1, fixture.leaves.get())
+            assertTrue(fixture.failures.isEmpty())
+            assertTrue(fixture.gate.canProcess())
+            assertTrue(fixture.ownerContextsActive.isNotEmpty())
+            assertTrue(fixture.ownerContextsActive.all { it })
+            assertTrue(fixture.calls.indexOf("commit-start") < fixture.calls.indexOf("commit-end"))
+            assertTrue(fixture.calls.indexOf("commit-end") < fixture.calls.indexOf("refresh"))
+            assertTrue(fixture.calls.indexOf("refresh") < fixture.calls.indexOf("complete"))
+        } finally {
+            releaseCommit.countDown()
+            operation.cancelAndJoin()
+        }
+    }
+
+    @Test fun cancellationDuringBlockingStageInterruptsTheWorkerAndAbandons() = exercise { fixture ->
+        val stageEntered = CountDownLatch(1)
+        val neverReleased = CountDownLatch(1)
+        val interrupted = CountDownLatch(1)
+        val abandoned = mutableListOf<String>()
+        val operation = async(Dispatchers.Default) {
+            fixture.coordinator.runStaged(
+                prologue = { "prepared" },
+                stage = {
+                    stageEntered.countDown()
+                    try {
+                        check(neverReleased.await(10, TimeUnit.SECONDS))
+                    } catch (interruption: InterruptedException) {
+                        interrupted.countDown()
+                        throw interruption
+                    }
+                    "staged"
+                },
+                commit = { _, _ -> fail("commit must not run after a cancelled blocking stage") },
+                abandon = { abandoned += it },
+            )
+        }
+        try {
+            assertTrue(stageEntered.await(5, TimeUnit.SECONDS))
+            operation.cancel()
+            assertTrue(interrupted.await(5, TimeUnit.SECONDS))
+            val failure = runCatching { withTimeout(5_000) { operation.await() } }.exceptionOrNull()
+            assertTrue(failure is CancellationException)
+            assertEquals(listOf("prepared"), abandoned.toList())
+            assertEquals(0, fixture.enters.get())
+            assertEquals(0, fixture.leaves.get())
+            assertEquals(1L, fixture.inputSession)
+            assertTrue(fixture.gate.canProcess())
+        } finally {
+            neverReleased.countDown()
+            operation.cancelAndJoin()
+        }
+    }
+
+    @Test fun leaseCloseFailureIsSuppressedBehindTheOriginalFailure() = exercise { fixture ->
+        val original = Failure("stage failure")
+        val closeFailure = Failure("close failure")
+
+        val actual = failure {
+            fixture.coordinator.runStaged(
+                controlPlaneLease = { AutoCloseable { throw closeFailure } },
+                prologue = { "prepared" },
+                stage = { throw original },
+                commit = { _, _ -> fail("commit must not run") },
+                abandon = {},
+            )
+        }
+
+        assertSame(original, actual)
+        assertEquals(listOf(closeFailure), actual.suppressed.toList())
+        assertEquals(0, fixture.enters.get())
+        assertEquals(0, fixture.leaves.get())
+    }
+
+    @Test fun leaseCloseFailureBecomesPrimaryWhenTheOperationOtherwiseSucceeds() = exercise { fixture ->
+        val closeFailure = Failure("close failure")
+
+        val actual = failure {
+            fixture.coordinator.runStaged(
+                controlPlaneLease = { AutoCloseable { throw closeFailure } },
+                prologue = { "prepared" },
+                stage = { "staged" },
+                commit = { _, _ -> fixture.calls += "commit" },
+                abandon = { fail("abandon must not run after a successful commit") },
+            )
+        }
+
+        assertSame(closeFailure, actual)
+        assertEquals(1, fixture.enters.get())
+        assertEquals(1, fixture.leaves.get())
+        assertTrue(fixture.calls.contains("commit"))
+    }
+
 }

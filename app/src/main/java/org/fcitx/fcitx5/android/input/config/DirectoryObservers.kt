@@ -14,11 +14,13 @@ internal object DirectoryObservers {
 internal class DirectoryObserverRegistry(
     private val startObserver: (File, (Int, String?) -> Unit) -> Closeable = { directory, callback ->
         @Suppress("DEPRECATION") // String paths also support Android 7 and 8.
-        val observer = object : FileObserver(directory.path, EVENTS) {
-            override fun onEvent(event: Int, path: String?) = callback(event, path)
+        val observer = timeP4ConfigWork("watch.physical.create") {
+            object : FileObserver(directory.path, EVENTS) {
+                override fun onEvent(event: Int, path: String?) = callback(event, path)
+            }
         }
-        observer.startWatching()
-        Closeable { observer.stopWatching() }
+        timeP4ConfigWork("watch.physical.start") { observer.startWatching() }
+        Closeable { timeP4ConfigWork("watch.physical.stop") { observer.stopWatching() } }
     }
 ) {
     private class Listener(val mask: Int, val callback: (Int, String?) -> Unit) {
@@ -88,22 +90,26 @@ internal class DirectoryObserverRegistry(
     private fun startLocked(entry: Entry) {
         if (entry.observer != null || !entry.directory.isDirectory) return
         val generation = ++entry.generation
-        entry.observer = startObserver(entry.directory) callback@ { event, path ->
-            val callbacks = synchronized(lock) {
-                if (entry.generation != generation) return@callback
-                if (event and (FileObserver.DELETE_SELF or FileObserver.MOVE_SELF) != 0) {
-                    stopLocked(entry)
+        entry.observer = timeP4ConfigWork("watch.registry.start") {
+            startObserver(entry.directory) callback@ { event, path ->
+                val callbacks = synchronized(lock) {
+                    if (entry.generation != generation) return@callback
+                    if (event and (FileObserver.DELETE_SELF or FileObserver.MOVE_SELF) != 0) {
+                        stopLocked(entry)
+                    }
+                    entry.listeners.toList()
                 }
-                entry.listeners.toList()
+                // Never call subscribers while holding the registry lock.
+                dispatch(callbacks, event, path)
             }
-            // Never call subscribers while holding the registry lock.
-            dispatch(callbacks, event, path)
         }
     }
 
     private fun stopLocked(entry: Entry) {
         ++entry.generation
-        entry.observer?.close()
+        entry.observer?.let { observer ->
+            timeP4ConfigWork("watch.registry.stop") { observer.close() }
+        }
         entry.observer = null
     }
 

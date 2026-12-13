@@ -165,6 +165,7 @@ object SettingsSearchIndex {
         R.string.keyboard_long_press_delay to "keyboard_long_press_delay",
         R.string.swipe_symbol_behavior to "swipe_symbol_behavior",
         R.string.stroke_gesture_enabled to "stroke_gesture_enabled",
+        R.string.stroke_gesture_sensitivity to "stroke_gesture_sensitivity",
         R.string.keep_keyboard_letters_uppercase to "keep_keyboard_letters_uppercase",
         R.string.reset_keyboard_on_focus_change to "reset_keyboard_on_focus_change",
         R.string.space_long_press_behavior to "space_long_press_behavior",
@@ -186,6 +187,7 @@ object SettingsSearchIndex {
 
         /* 键盘 · 工具栏 */
         R.string.toolbar_height_percent to "toolbar_height_percent",
+        R.string.toolbar_candidate_animation to "toolbar_candidate_animation",
         R.string.inline_suggestions to "inline_suggestions",
         R.string.toolbar_num_row_on_password to "toolbar_num_row_on_password",
 
@@ -278,6 +280,7 @@ object SettingsSearchIndex {
         R.string.punctuation_position to "punctuation_position",
         R.string.navbar_background to "navbar_background",
         R.string.follow_system_day_night_theme to "follow_system_dark_mode",
+        R.string.random_theme_on_show to "random_theme_on_show",
         R.string.light_mode_theme to "light_mode_theme",
         R.string.dark_mode_theme to "dark_mode_theme"
     )
@@ -530,6 +533,26 @@ object SettingsSearchIndex {
             route = SettingsRoute.Theme
         ),
         SettingsSearchEntry(
+            R.string.key_jelly_enable, P_THEME, listOf("柔性反馈", "按键果冻"),
+            route = SettingsRoute.Theme, preferenceKey = "key_jelly_enabled",
+        ),
+        SettingsSearchEntry(
+            R.string.key_jelly_scale, P_THEME, listOf("柔性反馈", "按键果冻"),
+            route = SettingsRoute.Theme, preferenceKey = "key_jelly_scale",
+        ),
+        SettingsSearchEntry(
+            R.string.key_jelly_duration, P_THEME, listOf("柔性反馈", "按键果冻"),
+            route = SettingsRoute.Theme, preferenceKey = "key_jelly_duration",
+        ),
+        SettingsSearchEntry(
+            R.string.key_jelly_tilt, P_THEME, listOf("柔性反馈", "按键果冻"),
+            route = SettingsRoute.Theme, preferenceKey = "key_jelly_tilt",
+        ),
+        SettingsSearchEntry(
+            R.string.key_jelly_bg_squash, P_THEME, listOf("柔性反馈", "按键果冻"),
+            route = SettingsRoute.Theme, preferenceKey = "key_jelly_bg_squash",
+        ),
+        SettingsSearchEntry(
             R.string.special_key_oval_shape, P_THEME,
             listOf("oval", "圆形按键", "椭圆", "操作按键", "gboard"),
             route = SettingsRoute.Theme
@@ -563,6 +586,58 @@ object SettingsSearchIndex {
             R.string.key_ripple_mode, P_THEME,
             listOf("enable key ripple effect", "spreading ripple", "in-key ripple", "按键内水波纹", "扩散水波纹", "启用按键水波纹特效", "shuibowen", "波纹", "涟漪"),
             route = SettingsRoute.Theme
+        ),
+        SettingsSearchEntry(
+            R.string.key_effect_enable, P_THEME, listOf("打字特效", "按键特效"),
+            route = SettingsRoute.Theme, preferenceKey = "key_effect_enabled",
+        ),
+        SettingsSearchEntry(
+            R.string.key_effect_style, P_THEME, listOf("打字特效", "按键特效"),
+            route = SettingsRoute.Theme, preferenceKey = "key_effect_style",
+        ),
+        SettingsSearchEntry(
+            R.string.key_effect_speed, P_THEME, listOf("打字特效", "按键特效"),
+            route = SettingsRoute.Theme, preferenceKey = "key_effect_speed",
+        ),
+        SettingsSearchEntry(
+            R.string.key_effect_density, P_THEME, listOf("打字特效", "按键特效"),
+            route = SettingsRoute.Theme, preferenceKey = "key_effect_density",
+        ),
+        SettingsSearchEntry(
+            R.string.key_effect_custom_color_enabled, P_THEME, listOf("打字特效", "按键特效"),
+            route = SettingsRoute.Theme, preferenceKey = "key_effect_custom_color_enabled",
+        ),
+        SettingsSearchEntry(
+            R.string.key_effect_custom_color, P_THEME, listOf("打字特效", "按键特效"),
+            route = SettingsRoute.Theme, preferenceKey = "key_effect_custom_color",
+        ),
+        SettingsSearchEntry(
+            R.string.landed_effect_enable, P_THEME, listOf("落字", "上屏特效"),
+            route = SettingsRoute.Theme, preferenceKey = "landed_effect_enabled",
+        ),
+        SettingsSearchEntry(
+            R.string.landed_effect_direction, P_THEME, listOf("落字", "上屏特效"),
+            route = SettingsRoute.Theme, preferenceKey = "landed_effect_direction",
+        ),
+        SettingsSearchEntry(
+            R.string.landed_effect_size, P_THEME, listOf("落字", "上屏特效"),
+            route = SettingsRoute.Theme, preferenceKey = "landed_effect_size",
+        ),
+        SettingsSearchEntry(
+            R.string.landed_effect_speed, P_THEME, listOf("落字", "上屏特效"),
+            route = SettingsRoute.Theme, preferenceKey = "landed_effect_speed",
+        ),
+        SettingsSearchEntry(
+            R.string.landed_allow_han, P_THEME, listOf("落字", "上屏特效"),
+            route = SettingsRoute.Theme, preferenceKey = "landed_allow_han",
+        ),
+        SettingsSearchEntry(
+            R.string.landed_allow_alpha, P_THEME, listOf("落字", "上屏特效"),
+            route = SettingsRoute.Theme, preferenceKey = "landed_allow_alpha",
+        ),
+        SettingsSearchEntry(
+            R.string.landed_allow_symbol, P_THEME, listOf("落字", "上屏特效"),
+            route = SettingsRoute.Theme, preferenceKey = "landed_allow_symbol",
         ),
         SettingsSearchEntry(
             R.string.wide_key_face_icons, P_THEME,
@@ -600,6 +675,11 @@ object SettingsSearchIndex {
         SettingsSearchEntry(
             R.string.navbar_background, P_THEME,
             listOf("navbar", "导航栏", "daohanglan"),
+            route = SettingsRoute.Theme
+        ),
+        SettingsSearchEntry(
+            R.string.random_theme_on_show, P_THEME,
+            listOf("随机选主题", "随机换肤", "皮肤库", "random theme on show"),
             route = SettingsRoute.Theme
         ),
         SettingsSearchEntry(
@@ -701,6 +781,11 @@ object SettingsSearchIndex {
         SettingsSearchEntry(
             R.string.stroke_gesture_enabled, P_KEYBOARD,
             listOf("stroke", "gesture", "笔画", "划动", "横竖撇捺折", "轨迹"),
+            route = keyboard(BEHAVIOR)
+        ),
+        SettingsSearchEntry(
+            R.string.stroke_gesture_sensitivity, P_KEYBOARD,
+            listOf("stroke", "gesture", "sensitivity", "笔画", "划动", "灵敏度", "误触", "起笔距离"),
             route = keyboard(BEHAVIOR)
         ),
         SettingsSearchEntry(
@@ -806,6 +891,11 @@ object SettingsSearchIndex {
                 "候选栏", "候选项", "候选字", "候选大小", "放大", "houxuan"
             ),
             route = keyboard(TOOLBAR)
+        ),
+        SettingsSearchEntry(
+            R.string.toolbar_candidate_animation, P_KEYBOARD + R.string.keyboard_category_toolbar,
+            listOf("工具栏动画", "候选栏动画", "滑动切换", "toolbar animation"),
+            route = keyboard(TOOLBAR),
         ),
         // 候选栏样式已从「工具栏」拆出，2026-09-29 起只从「输入与候选」进入
         // （键盘页不再挂它，避免同一目标两条路径）。
@@ -979,6 +1069,22 @@ object SettingsSearchIndex {
             R.string.candidate_highlight_radius, P_ANDROID,
             listOf("highlight", "高亮圆角", "选中圆角", "gaoliang"),
             route = SettingsRoute.CandidatesWindow
+        ),
+        SettingsSearchEntry(
+            R.string.candidate_jelly_enabled, P_CANDIDATES, listOf("候选窗果冻", "柔性形变", "回弹"),
+            route = SettingsRoute.CandidatesWindow, preferenceKey = "candidate_jelly_enabled",
+        ),
+        SettingsSearchEntry(
+            R.string.candidate_jelly_move_enabled, P_CANDIDATES, listOf("候选窗果冻", "柔性形变", "回弹"),
+            route = SettingsRoute.CandidatesWindow, preferenceKey = "candidate_jelly_move_enabled",
+        ),
+        SettingsSearchEntry(
+            R.string.candidate_jelly_strength, P_CANDIDATES, listOf("候选窗果冻", "柔性形变", "回弹"),
+            route = SettingsRoute.CandidatesWindow, preferenceKey = "candidate_jelly_strength",
+        ),
+        SettingsSearchEntry(
+            R.string.candidate_jelly_duration, P_CANDIDATES, listOf("候选窗果冻", "柔性形变", "回弹"),
+            route = SettingsRoute.CandidatesWindow, preferenceKey = "candidate_jelly_duration",
         ),
         SettingsSearchEntry(
             R.string.physical_keyboard_horizontal_candidate_bar, P_ANDROID,

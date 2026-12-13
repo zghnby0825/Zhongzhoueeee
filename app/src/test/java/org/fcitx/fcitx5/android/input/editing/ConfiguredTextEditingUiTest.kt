@@ -163,6 +163,20 @@ class ConfiguredTextEditingUiTest {
     }
 
     @Test
+    fun customSelectionIconSurvivesSelectionLock() {
+        val layout = bundledEditor("水彩")
+        selectionKey(layout).keyDef.iconSlotOverride = "custom.selection"
+        withIconTheme(mapOf("custom.selection" to unlockedSvg, "text_editor.select_locked" to lockedSvg)) {
+            val ui = configuredUi(layout)
+            val button = selectionButton(layout, ui)
+            val custom = (button.imageView.drawable as BitmapDrawable).bitmap
+            ui.updateSelection(hasSelection = true, userSelection = true)
+            assertTrue(button.isActivated)
+            assertSame(custom, (button.imageView.drawable as BitmapDrawable).bitmap)
+        }
+    }
+
+    @Test
     fun selectionUsesLockedSlotAndFallsBackToOriginalSlotOrLabel() {
         val layout = bundledEditor("水彩")
         withIconTheme(mapOf("text_editor.select" to unlockedSvg, "text_editor.select_locked" to lockedSvg)) {

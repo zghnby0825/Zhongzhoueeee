@@ -152,6 +152,8 @@ sealed class Theme : Parcelable {
         val boundSoundSet: String? = null,
         val boundIconTheme: String? = null,
         val boundFontSet: String? = null,
+        /** 配对生成的副本记录其源皮肤名；用于识别可「解散」的皮肤对，序列化兼容旧主题（默认 null）。 */
+        val pairedFrom: String? = null,
     ) : Theme() {
         @Parcelize
         @Serializable
@@ -161,7 +163,8 @@ sealed class Theme : Parcelable {
             val brightness: Int = 70,
             val cropRect: @Serializable(RectSerializer::class) Rect?,
             val cropRotation: Int = 0,
-            val blurRadius: Float = 0f // 0 = no blur, 1-25 = blur radius
+            val blurRadius: Float = 0f, // 0 = no blur, 1-25 = blur radius
+            val darkKeys: Boolean? = null, // Older backgrounds used the theme's light/dark polarity.
         ) : Parcelable {
             fun toDrawable(): Drawable? {
                 return loadBitmapForRendering()?.let { bitmap ->

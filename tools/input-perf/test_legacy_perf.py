@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import legacy_perf
 import frozen_fixture_source
@@ -58,6 +58,15 @@ class LegacyDeviceTest(unittest.TestCase):
         self.assertEqual(['adb', '-s', SERIAL, 'shell', 'pm', 'clear', DEBUG],
                          device.command('shell', 'pm', 'clear', DEBUG))
 
+    def test_avd_console_blank_lines_are_ignored(self):
+        def blank_line_fake(command, **kwargs):
+            values = {'get-serialno': SERIAL, 'get-state': 'device', 'emu': 'test\n\nOK\n\n'}
+            return subprocess.CompletedProcess(command, 0, values[command[3]], '')
+
+        with patch('legacy_perf.subprocess.run', side_effect=blank_line_fake):
+            device = legacy_perf.Device(self.args())
+        self.assertEqual(SERIAL, device.serial)
+
 
 class LegacyManifestTest(unittest.TestCase):
     def test_debug_historical_and_uri_namespaces_are_parsed(self):
@@ -85,6 +94,27 @@ class LegacyManifestTest(unittest.TestCase):
 
 
 class LegacyDriversTest(unittest.TestCase):
+    def test_signer_conflict_replaces_only_the_package_named_by_its_manifest(self):
+        ok = subprocess.CompletedProcess([], 0, 'Success', '')
+        conflict = subprocess.CompletedProcess([], 1, '', 'Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]')
+        identity = {'package': DEBUG, 'test_package': 'example.custom.tests'}
+        device = Mock(side_effect=[conflict, ok, ok, conflict, ok, ok])
+        legacy_perf.Device.install_pair(device, identity, 'app.apk', 'tests.apk')
+        self.assertEqual(device.call_args_list, [
+            call('install', '-r', 'app.apk', check=False), call('uninstall', DEBUG), call('install', '-r', 'app.apk'),
+            call('install', '-r', 'tests.apk', check=False), call('uninstall', 'example.custom.tests'),
+            call('install', '-r', 'tests.apk'),
+        ])
+        device = Mock(return_value=subprocess.CompletedProcess([], 1, '', 'INSTALL_FAILED_INSUFFICIENT_STORAGE'))
+        with self.assertRaisesRegex(RuntimeError, 'INSUFFICIENT_STORAGE'):
+            legacy_perf.Device.install_pair(device, identity, 'app.apk', 'tests.apk')
+        device.assert_called_once_with('install', '-r', 'app.apk', check=False)
+        for serial, avd_name in (('emulator-5574', 'test'), (SERIAL, 'rime')):
+            device = Mock(serial=serial, avd_name=avd_name, return_value=conflict)
+            with self.assertRaisesRegex(RuntimeError, 'INSTALL_FAILED_UPDATE_INCOMPATIBLE'):
+                legacy_perf.Device.install_pair(device, identity, 'app.apk', 'tests.apk')
+            device.assert_called_once_with('install', '-r', 'app.apk', check=False)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix='legacy-perf-test-')
         self.addCleanup(temporary.cleanup)

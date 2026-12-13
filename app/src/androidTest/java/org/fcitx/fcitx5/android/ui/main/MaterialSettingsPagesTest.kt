@@ -541,11 +541,13 @@ class MaterialSettingsPagesTest {
             assertTrue(ownedStagingFile.isFile)
         }
         val deadline = android.os.SystemClock.uptimeMillis() + 5000
-        while (ownedStagingFile.exists() && android.os.SystemClock.uptimeMillis() < deadline) {
-            instrumentation.waitForIdleSync()
-            android.os.SystemClock.sleep(30)
+        var destroyed = false
+        while (!destroyed && android.os.SystemClock.uptimeMillis() < deadline) {
+            // Sampling on the main thread waits for the entire synchronous onDestroy callback.
+            onMain { destroyed = manager.isDestroyed }
+            if (!destroyed) android.os.SystemClock.sleep(30)
         }
-        assertTrue("Engine manager did not reach onDestroy", manager.isDestroyed)
+        assertTrue("Engine manager did not reach onDestroy", destroyed)
         assertFalse("Destroyed engine manager left its staged payload", ownedStagingFile.exists())
         assertFalse("Destroyed engine manager left its token directory", ownedStagingFile.parentFile!!.exists())
     }

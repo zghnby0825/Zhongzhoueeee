@@ -756,7 +756,11 @@ object IconThemeManager {
         return try {
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
-            document.svg.renderToCanvas(canvas, android.graphics.RectF(0f, 0f, width.toFloat(), height.toFloat()))
+            // AndroidSVG fills in bounds and gradient references on the parsed document while drawing.
+            // A dropdown thumbnail and the keyboard can rasterize the same document concurrently.
+            synchronized(document) {
+                document.svg.renderToCanvas(canvas, android.graphics.RectF(0f, 0f, width.toFloat(), height.toFloat()))
+            }
             BitmapDrawable(appContext.resources, bitmap)
         } catch (_: Exception) {
             removeCachedSvg(cacheKey, document.content)

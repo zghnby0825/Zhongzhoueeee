@@ -68,10 +68,10 @@ class JsVoiceCapabilitiesTest {
             assertTrue(app["websocket"]!!.jsonObject["onMessage"]!!.jsonPrimitive.boolean)
             assertFalse(app["voice"]!!.jsonObject["final"]!!.jsonPrimitive.boolean)
             assertFalse(app["crypto"]!!.jsonObject["hmacSha1Base64"]!!.jsonPrimitive.boolean)
-            assertFalse(app["services"]!!.jsonObject["list"]!!.jsonPrimitive.boolean)
-            assertFalse(app["services"]!!.jsonObject["call"]!!.jsonPrimitive.boolean)
-            assertEquals("fallback", appJs.evaluate<String>(
-                "foxy.capabilities.services.call ? foxy.services.call('x','text.translate',1,{}) : 'fallback'"))
+            assertTrue(app["services"]!!.jsonObject["list"]!!.jsonPrimitive.boolean)
+            assertTrue(app["services"]!!.jsonObject["call"]!!.jsonPrimitive.boolean)
+            assertEquals("[]", appJs.evaluate<String>("JSON.stringify(foxy.services.list())"))
+            assertTrue(app["websocket"]!!.jsonObject["sendWithSecret"]!!.jsonPrimitive.boolean)
             assertEquals(
                 "fallback",
                 appJs.evaluate<String>(

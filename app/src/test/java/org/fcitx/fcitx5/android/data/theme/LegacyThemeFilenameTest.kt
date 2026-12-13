@@ -3,6 +3,7 @@ package org.fcitx.fcitx5.android.data.theme
 
 import kotlinx.serialization.json.Json
 import org.fcitx.fcitx5.android.FcitxApplication
+import org.fcitx.fcitx5.android.data.BundledPresets
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.editor.EditorApplicationShadow
 import org.fcitx.fcitx5.android.utils.appContext
 import org.junit.Assert.*
@@ -36,7 +37,8 @@ class LegacyThemeFilenameTest {
             val bytes = file.readBytes()
             File(root, file.name).writeBytes(bytes)
             Json.decodeFromString(CustomThemeSerializer, bytes.decodeToString()).name
-        }.toSet()
+        }.toSet() + setOf("焦糖·浅色", "焦糖·深色", "水彩", "普蓝")
+        ReflectionHelpers.callInstanceMethod<Unit>(BundledPresets, "install")
         val loaded = ThemeFilesManager.listThemes()
         // 内置主题数量：新增或删除内置主题时同步更新，防止资源漏打包
         assertEquals(14, expected.size)

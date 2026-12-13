@@ -17,18 +17,39 @@ internal class RimeProfileImportTransaction private constructor(
     val target: File,
     val name: String,
 ) {
+    private var staged = false
     private var installed = false
     private var registered = false
 
-    fun install(): File {
-        check(!installed) { "方案已经安装" }
+    /** Extract only into private staging; the live profile namespace is not touched. */
+    fun stage(): File {
+        check(!staged && !installed) { "方案已经暂存或安装" }
         try {
             archive.inputStream().use { ProfileArchive.extract(it, staging) }
-            check(staging.renameTo(target)) { "无法安装方案文件" }
-            installed = true
-            return target
+            staged = true
+            return staging
         } catch (error: Exception) {
             staging.deleteRecursively()
+            throw error
+        }
+    }
+
+    /** Publish a completed staging directory atomically within the parent directory. */
+    fun publishStaged(): File {
+        check(staged && !installed) { "方案尚未暂存" }
+        check(staging.renameTo(target)) { "无法安装方案文件" }
+        staged = false
+        installed = true
+        return target
+    }
+
+    fun install(): File {
+        stage()
+        return try {
+            publishStaged()
+        } catch (error: Exception) {
+            staging.deleteRecursively()
+            staged = false
             throw error
         }
     }
@@ -40,6 +61,7 @@ internal class RimeProfileImportTransaction private constructor(
 
     fun recoverAfterFailure() {
         staging.deleteRecursively()
+        staged = false
         if (installed && !registered) target.deleteRecursively()
     }
 

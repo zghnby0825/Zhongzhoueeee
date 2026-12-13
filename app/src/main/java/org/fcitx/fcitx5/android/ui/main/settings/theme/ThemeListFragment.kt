@@ -46,7 +46,7 @@ import java.util.UUID
 
 class ThemeListFragment : Fragment() {
 
-    private lateinit var imageLauncher: ActivityResultLauncher<Theme.Custom?>
+    private lateinit var imageLauncher: ActivityResultLauncher<CustomThemeActivity.EditorInput?>
     private lateinit var monetEditorLauncher: ActivityResultLauncher<Theme.Monet>
 
     private lateinit var importLauncher: ActivityResultLauncher<Array<String>>
@@ -468,15 +468,12 @@ class ThemeListFragment : Fragment() {
      * 避免把选择指向不存在的布局或字体。
      */
     private fun applyKit(theme: Theme, kit: ThemeKits.Kit) {
-        if (UserConfigFiles.textKeyboardLayoutJson(kit.layoutProfile)?.isFile == true) {
-            AppPrefs.getInstance().keyboard.textKeyboardLayoutProfile.setValue(kit.layoutProfile)
-        }
-        IconThemeManager.iconThemes.find { it.name == kit.iconTheme }?.let {
+        ThemeKits.applyLayout(kit)
+        val custom = theme as? Theme.Custom
+        if (custom?.boundIconTheme == null) IconThemeManager.iconThemes.find { it.name == kit.iconTheme }?.let {
             IconThemeManager.selectTheme(it)
         }
-        kit.keyAltFont?.let(::applyKeyAltFont)
-        // 只覆盖偏好本身：用户之后仍可以在「键盘」里改回来，换主题不会反复重置。
-        kit.specialKeyOvalShape?.let { ThemeManager.prefs.specialKeyOvalShape.setValue(it) }
+        if (custom?.boundFontSet == null) kit.keyAltFont?.let(::applyKeyAltFont)
         ThemeManager.setNormalModeTheme(theme)
     }
 
@@ -504,11 +501,11 @@ class ThemeListFragment : Fragment() {
     }
 
     private fun editTheme(theme: Theme.Custom) {
-        imageLauncher.launch(theme)
+        imageLauncher.launch(CustomThemeActivity.EditorInput.Existing(theme))
     }
 
     private fun editRandomTheme(theme: Theme.Custom) {
-        imageLauncher.launch(theme)
+        imageLauncher.launch(CustomThemeActivity.EditorInput.Existing(theme))
     }
 
     private fun randomizeTheme() {

@@ -1,0 +1,18 @@
+{
+  "id": "today-foxy",
+  "name": "Today",
+  "version": "1.0.7",
+  "hosts": [
+    "api.ankio.net"
+  ],
+  "features": [],
+  "apps": [
+    {
+      "id": "today",
+      "label": "Today",
+      "permissions": [
+        "network.request"
+      ]
+    }
+  ]
+}

@@ -39,12 +39,14 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.encodeToString
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
 import org.fcitx.fcitx5.android.input.AutoScaleTextView
 import org.fcitx.fcitx5.android.input.action.ButtonAction
+import org.fcitx.fcitx5.android.input.action.TextProcessingAction
 import org.fcitx.fcitx5.android.input.config.ButtonsLayoutConfig
 import org.fcitx.fcitx5.android.input.config.ButtonIconFile
 import org.fcitx.fcitx5.android.input.config.ConfigProviders
@@ -55,6 +57,9 @@ import org.fcitx.fcitx5.android.input.keyboard.KeyRef
 import org.fcitx.fcitx5.android.input.keyboard.MacroStep
 import org.fcitx.fcitx5.android.input.voice.js.JsAppButtonBinding
 import org.fcitx.fcitx5.android.input.voice.js.JsAppSelection
+import org.fcitx.fcitx5.android.input.voice.js.JsServiceModeBinding
+import org.fcitx.fcitx5.android.input.voice.js.JsServiceModePicker
+import org.fcitx.fcitx5.android.utils.Locales
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.data.LayoutDataManager
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.dialog.MacroEditorDialogFragment
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.utils.LayoutJsonUtils
@@ -286,7 +291,7 @@ class ButtonsCustomizerActivity : SettingsUiActivity() {
         val currentIds = items.filterIsInstance<ListItem.ButtonItem>().map { it.button.id }
 
         // Find buttons that can be added
-        val availableIds = availableButtons.filter { it.id !in currentIds }
+        val availableIds = availableButtons.filter { it.id == TextProcessingAction.id || it.id !in currentIds }
 
         if (availableIds.isNotEmpty()) {
             availableIds.forEach { buttonDef ->
@@ -603,6 +608,10 @@ class ButtonsCustomizerActivity : SettingsUiActivity() {
             selectJsApp { selected -> openAddButtonSectionDialog(selected) }
             return
         }
+        if (buttonDef.id == TextProcessingAction.id) {
+            selectTextProcessing { selected -> openAddButtonSectionDialog(selected) }
+            return
+        }
         openAddButtonSectionDialog(ConfigurableButton(id = buttonDef.id))
     }
 
@@ -646,6 +655,46 @@ class ButtonsCustomizerActivity : SettingsUiActivity() {
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    private fun selectTextProcessing(selected: (ConfigurableButton) -> Unit) {
+        lifecycleScope.launch {
+            try {
+                val configured = items.filterIsInstance<ListItem.ButtonItem>().map { it.button.id }.toSet()
+                val choices = JsServiceModeBinding.available(Locales.uiLanguageTag)
+                    .filter { choice ->
+                        JsServiceModeBinding.encode(choice.target.pluginId, choice.target.serviceId, choice.target.modeId) !in configured
+                    }
+                if (isFinishing || isDestroyed) return@launch
+                val genericAvailable = TextProcessingAction.id !in configured
+                if (!genericAvailable && choices.isEmpty()) {
+                    Toast.makeText(this@ButtonsCustomizerActivity, R.string.js_text_service_none, Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                JsServiceModePicker.create(this@ButtonsCustomizerActivity, choices,
+                    includeDefault = genericAvailable,
+                ) { choice ->
+                    if (!isFinishing && !isDestroyed) {
+                        if (choice == null) {
+                            selected(ConfigurableButton(TextProcessingAction.id))
+                        } else {
+                            selected(ConfigurableButton(
+                                id = requireNotNull(JsServiceModeBinding.encode(
+                                    choice.target.pluginId, choice.target.serviceId, choice.target.modeId,
+                                )),
+                                label = choice.label,
+                            ))
+                        }
+                    }
+                }.show()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this@ButtonsCustomizerActivity, R.string.js_text_service_none, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
     }
 
     private fun insertButton(position: Int, section: Section, button: ConfigurableButton) {
@@ -879,7 +928,8 @@ class ButtonsCustomizerActivity : SettingsUiActivity() {
         }
         val isBuiltIn = button.id in builtInButtonIds
         val isJsApp = JsAppButtonBinding.decode(button.id) != null
-        val fixedIdentity = isBuiltIn || isJsApp
+        val isServiceMode = JsServiceModeBinding.decode(button.id) != null
+        val fixedIdentity = isBuiltIn || isJsApp || isServiceMode
         val removable = !isBuiltIn
 
         val dialogView = LinearLayout(this).apply {
@@ -1319,7 +1369,7 @@ class ButtonsCustomizerActivity : SettingsUiActivity() {
                         // Show add button dialog
                         val currentIds = items.filterIsInstance<ListItem.ButtonItem>().map { it.button.id }.toSet()
                         val availableDefs = availableButtons.filter { button ->
-                            button.id !in currentIds
+                            button.id == TextProcessingAction.id || button.id !in currentIds
                         }
                         
                         // Show a popup menu with available buttons
@@ -1352,6 +1402,10 @@ class ButtonsCustomizerActivity : SettingsUiActivity() {
                                 if (buttonDef != null) {
                                     if (buttonDef.id == "js_tools") {
                                         selectJsApp { selected ->
+                                            insertButton(insertAt, targetSection, selected)
+                                        }
+                                    } else if (buttonDef.id == TextProcessingAction.id) {
+                                        selectTextProcessing { selected ->
                                             insertButton(insertAt, targetSection, selected)
                                         }
                                     } else {

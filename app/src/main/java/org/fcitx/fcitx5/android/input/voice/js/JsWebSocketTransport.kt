@@ -2,10 +2,10 @@
 package org.fcitx.fcitx5.android.input.voice.js
 
 import com.dokar.quickjs.QuickJs
-import com.dokar.quickjs.binding.asyncFunction
-import com.dokar.quickjs.binding.function
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -43,6 +43,7 @@ internal class JsWebSocketTransport(
     private val headers: (secretField: String, authHeader: String, authPrefix: String, headersJson: String) -> Map<String, String>,
     private val receive: (WsInbound) -> Boolean,
     private val maxConnections: Int = 4,
+    private val secret: (String) -> String? = { null },
 ) {
     private class Connection(val destination: HttpUrl) {
         val opened = CompletableDeferred<Unit>()
@@ -78,7 +79,7 @@ internal class JsWebSocketTransport(
     private val nextId = AtomicInteger(1)
 
     fun install(js: QuickJs) {
-        js.function("__n_wsConnect") { args ->
+        js.hostFunction("__n_wsConnect") { args ->
             connect(
                 url = text(args, 0),
                 secretField = text(args, 1),
@@ -87,26 +88,30 @@ internal class JsWebSocketTransport(
                 headersJson = text(args, 4),
             )
         }
-        js.asyncFunction("__n_wsWaitOpen") { args -> awaitOpen(text(args, 0)); null }
-        js.function("__n_wsSend") { args ->
+        js.hostAsyncFunction("__n_wsWaitOpen") { args -> awaitOpen(text(args, 0)); null }
+        js.hostFunction("__n_wsSend") { args ->
             val connection = connectionForSend(text(args, 0))
             val message = text(args, 1)
             require(message.utf8Size() <= JsVoiceRuntime.WEBSOCKET_BYTES) { "WebSocket message exceeds its limit" }
             check(connection.socketForSend().send(message)) { "WebSocket send failed" }
             null
         }
-        js.function("__n_wsSendBinary") { args ->
+        js.hostFunction("__n_wsSendWithSecret") { args ->
+            sendWithSecret(text(args, 0), text(args, 1), text(args, 2), text(args, 3))
+            null
+        }
+        js.hostFunction("__n_wsSendBinary") { args ->
             val connection = connectionForSend(text(args, 0))
             check(connection.socketForSend().send(ByteString.of(*decode(text(args, 1))))) { "WebSocket send failed" }
             null
         }
-        js.function("__n_wsSendGzipFrame") { args ->
+        js.hostFunction("__n_wsSendGzipFrame") { args ->
             val connection = connectionForSend(text(args, 0))
             val frame = JsVoiceHelpers.gzipFrame(decode(text(args, 1)), decode(text(args, 2)))
             check(connection.socketForSend().send(ByteString.of(*frame))) { "WebSocket send failed" }
             null
         }
-        js.function("__n_wsClose") { args ->
+        js.hostFunction("__n_wsClose") { args ->
             val id = text(args, 0)
             val connection = connections.remove(id)
             connection?.deactivate()?.close(1000, null)
@@ -134,6 +139,90 @@ internal class JsWebSocketTransport(
         val connection = connections[id] ?: throw IllegalStateException("socket closed")
         authorizeSend(connection.destination)
         return connection
+    }
+
+    private fun sendWithSecret(id: String, secretField: String, marker: String, jsonText: String) {
+        try {
+            val connection = connections[id] ?: throw IllegalStateException("socket closed")
+            check(!closed.get() && connection.isActive())
+            require(secretField.isNotBlank())
+            val inputBytes = jsonText.utf8Size()
+            require(inputBytes <= JsVoiceRuntime.WEBSOCKET_BYTES)
+            // Validate the complete frame and unique value before accessing credentials.
+            val range = secretMarkerRange(jsonText, marker)
+            check(connectionForSend(id) === connection)
+            check(!closed.get() && connection.isActive() && connections[id] === connection)
+            val value = secret(secretField)?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("WebSocket credential unavailable")
+            require(value.utf8Size() <= JsVoiceRuntime.WEBSOCKET_BYTES)
+            val replacement = JsonPrimitive(value).toString()
+            require(inputBytes - jsonText.substring(range).utf8Size() + replacement.utf8Size() <=
+                JsVoiceRuntime.WEBSOCKET_BYTES)
+            val message = jsonText.replaceRange(range, replacement)
+            // Storage access may revoke approval, change an endpoint, or close this session.
+            check(connectionForSend(id) === connection)
+            synchronized(connection) {
+                check(!closed.get() && connections[id] === connection)
+                check(connection.socketForSend().send(message))
+            }
+        } catch (_: Throwable) {
+            // Storage/parser/socket errors may contain the credential; never attach a cause.
+            throw IllegalStateException("WebSocket secret send failed")
+        }
+    }
+
+    private fun secretMarkerRange(jsonText: String, marker: String): IntRange {
+        require(marker.isNotEmpty())
+        val occurrence = jsonText.indexOf(marker)
+        require(occurrence >= 0 && jsonText.indexOf(marker, occurrence + 1) < 0)
+        Json.parseToJsonElement(jsonText)
+        var range: IntRange? = null
+        var occurrences = 0
+        fun countMarker(text: String) {
+            var offset = text.indexOf(marker)
+            while (offset >= 0) {
+                require(++occurrences == 1)
+                offset = text.indexOf(marker, offset + 1)
+            }
+        }
+        // Scan original tokens so duplicate object keys and formatting are preserved.
+        // Decode strings before comparing to also recognize JSON escapes of the marker.
+        var offset = 0
+        while (offset < jsonText.length) {
+            when (jsonText[offset]) {
+                '{', '}', '[', ']', ':', ',', ' ', '\t', '\r', '\n' -> offset++
+                '"' -> {
+                    val start = offset++
+                    while (jsonText[offset] != '"') {
+                        require(jsonText[offset] >= ' ')
+                        offset += if (jsonText[offset] == '\\') 2 else 1
+                    }
+                    offset++
+                    val token = (Json.parseToJsonElement(jsonText.substring(start, offset)) as JsonPrimitive).content
+                    countMarker(token)
+                    if (token == marker) {
+                        require(occurrence > start && occurrence + marker.length < offset)
+                        var next = offset
+                        while (next < jsonText.length && jsonText[next] in " \t\r\n") next++
+                        require(jsonText.getOrNull(next) != ':') // Property names are not values.
+                        range = start until offset
+                    }
+                }
+                else -> {
+                    val start = offset
+                    while (offset < jsonText.length && jsonText[offset] !in "{}[],:\" \t\r\n") offset++
+                    val token = jsonText.substring(start, offset)
+                    // kotlinx.serialization accepts some unquoted literals; the wire must be strict JSON.
+                    require(token == "true" || token == "false" || token == "null" || JSON_NUMBER.matches(token))
+                    var next = offset
+                    while (next < jsonText.length && jsonText[next] in " \t\r\n") next++
+                    require(jsonText.getOrNull(next) != ':')
+                    countMarker(token)
+                }
+            }
+        }
+        require(occurrences == 1)
+        return range ?: throw IllegalArgumentException("Invalid WebSocket secret marker")
     }
 
     private fun connect(
@@ -218,6 +307,10 @@ internal class JsWebSocketTransport(
     }
 
     private fun text(args: Array<Any?>, index: Int): String = args.getOrNull(index)?.toString().orEmpty()
+
+    private companion object {
+        val JSON_NUMBER = Regex("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+    }
 
     private fun decode(value: String): ByteArray {
         require(value.length <= (JsVoiceRuntime.BINARY_BYTES + 2) / 3 * 4) { "Binary input exceeds its limit" }

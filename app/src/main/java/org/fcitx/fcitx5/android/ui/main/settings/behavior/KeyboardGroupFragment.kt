@@ -14,9 +14,9 @@ import android.net.Uri
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.lifecycleScope
+import androidx.preference.ListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceScreen
-import androidx.preference.ListPreference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -396,7 +396,8 @@ class KeyboardGroupFragment : ManagedPreferenceFragment(AppPrefs.getInstance().k
             ),
             GROUP_BEHAVIOR to setOf(
                 "popup_on_key_press", "keyboard_long_press_delay",
-                "swipe_symbol_behavior", "stroke_gesture_enabled", "keep_keyboard_letters_uppercase",
+                "swipe_symbol_behavior", "stroke_gesture_enabled", "stroke_gesture_sensitivity",
+                "keep_keyboard_letters_uppercase",
                 "reset_keyboard_on_focus_change",
                 "space_long_press_behavior", "space_key_label_mode",
                 "space_swipe_move_cursor", "show_lang_switch_key",
@@ -409,7 +410,7 @@ class KeyboardGroupFragment : ManagedPreferenceFragment(AppPrefs.getInstance().k
             // 工具栏只保留真正属于工具栏自身的项；候选栏样式与语音已各自成组。
             // 「工具栏大小」是工具栏自身尺寸，放这里才符合"工具栏的设置进工具栏组"的直觉。
             GROUP_TOOLBAR to setOf(
-                "toolbar_height_percent",
+                "toolbar_height_percent", "toolbar_candidate_animation",
                 "inline_suggestions", "toolbar_num_row_on_password",
             ),
             GROUP_CANDIDATE to setOf(

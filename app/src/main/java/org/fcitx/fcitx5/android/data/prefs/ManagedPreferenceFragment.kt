@@ -33,12 +33,16 @@ abstract class ManagedPreferenceFragment(private val preferenceProvider: Managed
 
     open fun onPreferenceUiCreated(screen: PreferenceScreen) {}
 
+    protected open fun populatePreferenceScreen(screen: PreferenceScreen) {
+        preferenceProvider.createUi(screen)
+    }
+
     @CallSuper
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         evaluator.evaluateVisibility()
         preferenceScreen =
             preferenceManager.createPreferenceScreen(preferenceManager.context).also { screen ->
-                preferenceProvider.createUi(screen)
+                populatePreferenceScreen(screen)
                 onPreferenceUiCreated(screen)
             }
     }

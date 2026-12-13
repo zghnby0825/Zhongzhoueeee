@@ -4,6 +4,8 @@ package org.fcitx.fcitx5.android.input.keyboard
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
 import android.view.View
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
@@ -27,6 +29,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowSystemClock
+import org.robolectric.util.ReflectionHelpers
 import java.time.Duration
 
 /**
@@ -333,5 +336,61 @@ class WaterRippleOcclusionTest {
                 KeyDef.Appearance.Text("a", 20f, border = KeyDef.Appearance.Border.Off)
             ).shouldOccludeWaterRipple()
         )
+    }
+
+    @Test
+    fun jellyDeformationTransformsWaterRippleOccluderAndUsesSynchronousHighlight() {
+        val prevJelly = ThemeManager.prefs.keyJellyEnabled.getValue()
+        val prevSquash = ThemeManager.prefs.keyJellyBgSquash.getValue()
+        val prevTilt = ThemeManager.prefs.keyJellyTilt.getValue()
+        try {
+            ThemeManager.prefs.keyJellyEnabled.setValue(true)
+            ThemeManager.prefs.keyJellyBgSquash.setValue(100)
+            ThemeManager.prefs.keyJellyTilt.setValue(0)
+
+            val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible().get()
+            val container = FrameLayout(activity)
+            val rippleView = KeyboardWaterRippleView(activity)
+            val key = ProbeKey(ThemePreset.PixelLight, KeyDef.Appearance.Text("g", 20f))
+            assertTrue(key.face.foreground is StateListDrawable)
+            assertFalse(key.face.foreground is RippleDrawable)
+
+            container.addView(rippleView, FrameLayout.LayoutParams(240, 200))
+            container.addView(key, FrameLayout.LayoutParams(120, 120).apply {
+                leftMargin = 60
+                topMargin = 40
+            })
+            activity.setContentView(container)
+            container.measure(
+                View.MeasureSpec.makeMeasureSpec(240, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(200, View.MeasureSpec.EXACTLY)
+            )
+            container.layout(0, 0, 240, 200)
+
+            rippleView.setOccluders(listOf(key))
+            rippleView.startRipple(120f, 100f, Color.RED, maxRadius = 180f, alpha = 255)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(120))
+
+            // Simulate vertical squash (scaleY = 0.5) so top/bottom of the original key rect are exposed.
+            val jelly = ReflectionHelpers.getField<KeyJellyEffect>(key, "jellyEffect")
+            ReflectionHelpers.setField(jelly, "deformation", 0.5f)
+            ReflectionHelpers.setField(jelly, "tilt", 0f)
+
+            val bitmap = Bitmap.createBitmap(240, 200, Bitmap.Config.ARGB_8888)
+            try {
+                rippleView.draw(Canvas(bitmap))
+                // Center of the squished key is still occluded (alpha == 0).
+                assertEquals(0, Color.alpha(bitmap.getPixel(120, 100)))
+                // Top edge inside the original un-deformed key rect (y = 52) is exposed when squished,
+                // so the ripple must NOT be cleared there.
+                assertTrue(Color.alpha(bitmap.getPixel(120, 52)) > 0)
+            } finally {
+                bitmap.recycle()
+            }
+        } finally {
+            ThemeManager.prefs.keyJellyEnabled.setValue(prevJelly)
+            ThemeManager.prefs.keyJellyBgSquash.setValue(prevSquash)
+            ThemeManager.prefs.keyJellyTilt.setValue(prevTilt)
+        }
     }
 }

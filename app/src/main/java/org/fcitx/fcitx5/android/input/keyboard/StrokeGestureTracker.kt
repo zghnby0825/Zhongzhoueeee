@@ -4,13 +4,15 @@
  */
 package org.fcitx.fcitx5.android.input.keyboard
 
+import kotlin.math.abs
 import kotlin.math.hypot
 
 /** Small bounded single-pointer state machine, independent of MotionEvent for regression tests. */
 internal class StrokeGestureTracker(
     private val threshold: Float,
     private val sampleDistance: Float,
-    private val longPressMillis: Long
+    private val longPressMillis: Long,
+    private val touchSlop: Float
 ) {
     enum class Stage { IDLE, PENDING, CAPTURED, CANCELLED, PASSTHROUGH }
     var stage = Stage.IDLE
@@ -19,10 +21,12 @@ internal class StrokeGestureTracker(
     var count = 0
         private set
     private var startedAt = 0L
+    private var dragStarted = false
 
     fun begin(x: Float, y: Float, time: Long) {
         stage = Stage.PENDING
         startedAt = time
+        dragStarted = false
         count = 2
         points[0] = x
         points[1] = y
@@ -33,11 +37,16 @@ internal class StrokeGestureTracker(
         if (stage != Stage.PENDING && stage != Stage.CAPTURED) return
         if (!x.isFinite() || !y.isFinite() || time - startedAt > 10_000L) { cancel(); return }
         if (stage == Stage.PENDING) {
-            if (held || time - startedAt >= longPressMillis) {
+            if (held || (!dragStarted && time - startedAt >= longPressMillis)) {
                 stage = Stage.PASSTHROUGH
                 return
             }
-            if (hypot(x - points[0], y - points[1]) >= threshold) stage = Stage.CAPTURED
+            val fromDownX = x - points[0]
+            val fromDownY = y - points[1]
+            // Match the key's per-axis long-press slop. Capture still needs the full stroke distance.
+            val axisDistance = maxOf(abs(fromDownX), abs(fromDownY))
+            if (axisDistance > 0f && axisDistance >= touchSlop) dragStarted = true
+            if (hypot(fromDownX, fromDownY) >= threshold) stage = Stage.CAPTURED
         }
         val dx = x - points[count - 2]
         val dy = y - points[count - 1]

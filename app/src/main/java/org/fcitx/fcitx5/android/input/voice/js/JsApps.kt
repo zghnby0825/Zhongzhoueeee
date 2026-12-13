@@ -8,8 +8,6 @@ import android.os.Looper
 import android.text.InputType
 import androidx.lifecycle.lifecycleScope
 import com.dokar.quickjs.QuickJs
-import com.dokar.quickjs.binding.asyncFunction
-import com.dokar.quickjs.binding.function
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
@@ -47,16 +45,23 @@ internal object JsApps {
 
     /** Called before source/permission writes; safe while the store holds its IO lock. */
     fun onPluginSourceChanging(pluginId: String) {
+        JsVoiceServices.invalidate()
+        JsAppServicePermissions.revoke(pluginId)
+        JsTextProcessing.onPluginSourceChanging(pluginId)
         activeSession?.takeIf { it.spec.id == pluginId }?.invalidateSource()
     }
 
     /** Permission revocation has the same live-session boundary as replacing plugin source. */
     fun onPluginAuthorizationChanging(pluginId: String) {
+        JsVoiceServices.invalidate()
+        JsAppServicePermissions.revoke(pluginId)
+        JsTextProcessing.onPluginAuthorizationChanging(pluginId)
         activeSession?.takeIf { it.spec.id == pluginId }?.invalidateSource()
     }
 
     /** Reconcile only after the catalog has rebuilt, outside the store's write lock. */
     fun onPluginsChanged() {
+        JsTextProcessing.onPluginsChanged()
         activeSession?.invalidateSource()
         JsAppSelection.reconcile()
     }
@@ -122,6 +127,7 @@ internal object JsApps {
             (kind == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)) {
             service.toast(passwordMessage); return false
         }
+        JsTextProcessing.close(service)
         if (VoiceInputProviderManager.isActive()) VoiceInputProviderManager.stop(service)
         ClipboardSearchController.stop()
         service.jsAppDismiss?.invoke()
@@ -159,6 +165,24 @@ internal object JsApps {
         private val hostApprovals = JsHostApprovalCoordinator(scope)
         private val httpCookies = JsAppSessionCookies()
 
+        private val services = JsAppServiceBinding(
+            callerId = spec.id, appId = app.id, locale = locale, approvals = hostApprovals,
+            requirePermission = { requirePermission("services.invoke") }, ensureCurrent = ::ensureCurrent,
+            promptService = { descriptor -> withContext(Dispatchers.Main.immediate) {
+                ensureCurrent()
+                dialog.confirm(service.getString(R.string.js_app_service_title),
+                    service.getString(R.string.js_app_service_message, descriptor.pluginLabel, descriptor.label),
+                    service.getString(R.string.js_app_allow), service.getString(android.R.string.cancel))
+            } },
+            promptHost = { providerId, host -> withContext(Dispatchers.Main.immediate) {
+                ensureCurrent()
+                val provider = requireNotNull(JsVoiceProviders.specOf(providerId))
+                dialog.confirm(service.getString(R.string.js_voice_network_title),
+                    service.getString(R.string.js_app_service_host_message, provider.label, host),
+                    service.getString(R.string.js_app_allow), service.getString(android.R.string.cancel))
+            } },
+        )
+
         /**
          * App 会话的 WebSocket 传输。授权沿用 endpoint policy：connect 是同步的，没法在里边弹授权框，
          * 所以插件必须先 await foxy.websocket.authorize(url)，这里只校验「已授权」。
@@ -192,6 +216,11 @@ internal object JsApps {
                     authPrefix = authPrefix,
                     headersJson = headersJson,
                 )
+            },
+            secret = { field ->
+                requirePermission("network.request")
+                require(fields.any { it.key == field && it.isSecret }) { "Undeclared credential" }
+                JsVoiceSettingsStore.secret(spec.id, field)
             },
             receive = { inbound ->
                 val accepted = wsEvents.trySend(inbound).isSuccess
@@ -265,21 +294,23 @@ internal object JsApps {
                 JsVoiceStubNatives.install(engine, locale, JsHostSession.APP)
                 // 覆盖占位实现：App 会话现在有真实 WebSocket，授权与端点校验走 endpoint policy。
                 ws.install(engine)
+                services.initialize()
+                services.install(engine)
                 installJsAppDelay(engine) { withContext(Dispatchers.Main.immediate) { ensureCurrent() } }
-                engine.asyncFunction("__n_appEditor") { args -> withContext(Dispatchers.Main.immediate) {
+                engine.hostAsyncFunction("__n_appEditor") { args -> withContext(Dispatchers.Main.immediate) {
                     requireNotNull(editor).call(args.getOrNull(0).toString(), args.getOrNull(1).toString())
                 } }
-                engine.function("__n_appCredentials") {
+                engine.hostFunction("__n_appCredentials") {
                     requirePermission("credentials.list")
                     JsonArray(configuredSecrets.map(::JsonPrimitive)).toString()
                 }
-                engine.function("__n_appSettings") { args ->
+                engine.hostFunction("__n_appSettings") { args ->
                     val key = args.getOrNull(0).toString()
                     val value = args.getOrNull(1)?.toString().orEmpty()
                     writeSetting(key, value)
                     null
                 }
-                engine.asyncFunction("__n_appHttp") { args ->
+                engine.hostAsyncFunction("__n_appHttp") { args ->
                     requirePermission("network.request")
                     val options = Json.parseToJsonElement(args[0].toString()).jsonObject
                     val host = JsAppEndpointPolicy(spec.hosts, settings).checkUrl(options.text("url")).host.trimEnd('.')
@@ -291,17 +322,17 @@ internal object JsApps {
                         JsVoiceSettingsStore.secret(spec.id, key)
                     }, sessionCookies = httpCookies).request(options)
                 }
-                engine.function("__n_appHttpStream") { args ->
+                engine.hostFunction("__n_appHttpStream") { args ->
                     requirePermission("network.request")
                     streams.start(Json.parseToJsonElement(args[0].toString()).jsonObject)
                 }
-                engine.function("__n_appHttpCancelStream") { args ->
+                engine.hostFunction("__n_appHttpCancelStream") { args ->
                     streams.cancel(args.getOrNull(0).toString())
                     null
                 }
                 // foxy.websocket.authorize：App 的 WebSocket 连接是同步的，插件必须在 connect 前先拿到
                 // 主机授权。返回 true/false 让插件自己决定要不要继续，而不是在这里抛错。
-                engine.asyncFunction("__n_wsAuthorize") { args ->
+                engine.hostAsyncFunction("__n_wsAuthorize") { args ->
                     requirePermission("network.request")
                     val host = JsVoiceHelpers.authorizeHost(args.getOrNull(0).toString())
                         ?: throw IllegalArgumentException("Invalid WebSocket host")
@@ -310,7 +341,7 @@ internal object JsApps {
                     }
                     approveHost(host)
                 }
-                engine.asyncFunction("__n_appUi") { args -> withContext(Dispatchers.Main.immediate) {
+                engine.hostAsyncFunction("__n_appUi") { args -> withContext(Dispatchers.Main.immediate) {
                     ensureCurrent()
                     val method = args[0].toString()
                     val value = Json.parseToJsonElement(args[1].toString()).jsonObject
@@ -337,6 +368,22 @@ internal object JsApps {
             scope.launch { consumeWebSocket() }
         }
 
+        private suspend fun evaluateApp(engine: QuickJs, code: String): String? = try {
+            JsVoiceRuntime.withAppExecution(engine) { engine.evaluate<String>(code) }
+        } catch (error: Throwable) {
+            if (JsVoiceRuntime.isAppExecutionPoisoned(engine)) {
+                synchronized(this) { sourceCurrent = false }
+                mainHandler.post {
+                    if (!closed) {
+                        service.toast(R.string.js_app_execution_timeout)
+                        dialog.dismiss()
+                        close()
+                    }
+                }
+            }
+            throw error
+        }
+
         /** Serialize individual QuickJS evaluations while allowing pending invocations to interleave. */
         private suspend fun invoke(
             engine: QuickJs,
@@ -349,7 +396,7 @@ internal object JsApps {
                     if (js !== engine || closed || !sourceCurrent || !active()) {
                         throw CancellationException("App callback is no longer active")
                     }
-                    withContext(Dispatchers.IO) { engine.evaluate<String>(code) }
+                    evaluateApp(engine, code)
                 }
             },
             name = name,
@@ -358,7 +405,8 @@ internal object JsApps {
             cleanupEvaluate = { code ->
                 jsLock.withLock {
                     if (js !== engine || closed) null
-                    else withContext(Dispatchers.IO) { engine.evaluate<String>(code) }
+                    else if (JsVoiceRuntime.isAppExecutionPoisoned(engine)) null
+                    else evaluateApp(engine, code)
                 }
             },
         )
@@ -543,6 +591,7 @@ internal object JsApps {
             "editor.composition" -> R.string.js_app_composition
             "editor.commit" -> R.string.js_app_commit
             "network.request" -> R.string.js_app_network
+            "services.invoke" -> R.string.js_app_services
             else -> R.string.js_app_credentials
         })
     }

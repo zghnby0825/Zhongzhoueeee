@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="js_text_service">文字处理</string>
+    <string name="js_text_service_choose">选择文字处理模式</string>
+    <string name="js_text_service_default">通用入口（使用上次选择的模式）</string>
+    <string name="js_text_service_none">没有可用的文字处理模式</string>
+    <string name="js_text_service_capturing">正在捕获 · %1$s</string>
+    <string name="js_text_service_processing">正在处理 · %1$s</string>
+    <string name="js_text_service_preview">确认结果 · %1$s</string>
+    <string name="js_text_service_missing">文字处理模式已失效，请重新选择</string>
+    <string name="js_text_service_failed">处理失败，原文已保留</string>
+    <string name="js_text_service_limit">文字过长，已保留完整原文</string>
+    <string name="js_text_service_empty">请先输入要处理的文字</string>
+    <string name="js_text_service_sensitive">此输入框无法使用文字处理</string>
+    <string name="js_text_service_keep_original">保留原文</string>
+    <string name="js_text_service_insert_result">插入结果</string>
+    <string name="js_text_service_process">处理文字</string>
+    <string name="js_text_service_resume">继续编辑原文</string>
+    <string name="js_app_services">调用插件服务</string>
+    <string name="js_app_service_title">允许调用插件服务？</string>
+    <string name="js_app_service_message">是否允许此应用调用「%1$s」提供的「%2$s」服务？\n\n传入的文本将交给此服务处理；可在插件设置中撤销授权。</string>
+    <string name="js_app_service_host_message">是否允许服务提供方「%1$s」连接 %2$s？\n\n处理的文本和该提供方配置的 API 密钥可能发送到此域名，不会跟随重定向。</string>
+    <string name="js_app_execution_timeout">应用运算超时，已停止执行</string>
+</resources>

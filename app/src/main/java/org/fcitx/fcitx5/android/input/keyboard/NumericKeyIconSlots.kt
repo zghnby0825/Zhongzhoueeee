@@ -15,6 +15,13 @@ internal object NumericKeyIconSlots {
         val slot = "keys.numpad.${name.lowercase()}"
     }
 
+    fun labelForSlot(slot: String): String? {
+        if (!slot.startsWith("keys.numpad.")) return null
+        val digit = slot.removePrefix("keys.numpad.").singleOrNull()
+        if (digit != null && digit in '0'..'9') return digit.toString()
+        return Operator.entries.firstOrNull { it.slot == slot }?.label
+    }
+
     fun forTap(label: String, code: String): String? {
         val digit = label.singleOrNull()?.takeIf { it in '0'..'9' }
         if (digit != null && (code == label || code == "KP_$digit")) {

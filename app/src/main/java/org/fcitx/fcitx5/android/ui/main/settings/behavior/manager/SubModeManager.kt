@@ -232,7 +232,11 @@ class SubModeManager(
     }
 
     /**
-     * Fetch current input method entry and submode labels
+     * Read the published current input method entry and submode labels.
+     *
+     * This settings screen must not activate an IME or reset input just to inspect the schema menu;
+     * those owner operations can block the UI and disturb the active editor. The publication caches
+     * are the same thread-safe state exposed to the keyboard windows.
      *
      * @param layoutName Layout name
      * @return Pair(Current input method entry, submode labels list)
@@ -240,53 +244,10 @@ class SubModeManager(
     internal fun fetchCurrentImeAndSubModeLabels(layoutName: String): Pair<InputMethodEntry?, List<String>> {
         return runCatching {
             fcitxConnection.runImmediately {
-                val targetImeUniqueName = resolveTargetImeUniqueName(layoutName)
-
-                if (targetImeUniqueName != null) {
-                    runCatching { activateIme(targetImeUniqueName) }.onFailure { e ->
-                        android.util.Log.w("SubModeManager", "Failed to activate IME: $targetImeUniqueName", e)
-                    }
-                }
-
-                val ime = runCatching { currentIme() }.getOrElse { 
-                    android.util.Log.w("SubModeManager", "Failed to get current IME, using cached")
-                    inputMethodEntryCached 
-                }
+                val ime = inputMethodEntryCached
                 val currentLabel = ime.subMode.label.ifEmpty { ime.subMode.name }.trim()
-                
-                var actions = runCatching { 
-                    statusArea() 
-                }.onFailure { e ->
-                    android.util.Log.w("SubModeManager", "Failed to get status area, using cached", e)
-                }.getOrNull() ?: statusAreaActionsCached
-
-                var fromStatusMenu = extractLabelsFromStatusArea(actions, currentLabel)
-
-                if (fromStatusMenu.isEmpty() && targetImeUniqueName != null) {
-                    android.util.Log.d("SubModeManager", "First attempt returned empty, retrying IME activation")
-                    runCatching { activateIme(targetImeUniqueName) }.onFailure { e ->
-                        android.util.Log.w("SubModeManager", "Failed to activate IME on retry: $targetImeUniqueName", e)
-                    }
-                    actions = runCatching { 
-                        statusArea() 
-                    }.onFailure { e ->
-                        android.util.Log.w("SubModeManager", "Failed to get status area on retry", e)
-                    }.getOrNull() ?: statusAreaActionsCached
-                    fromStatusMenu = extractLabelsFromStatusArea(actions, currentLabel)
-                }
-
-                if (fromStatusMenu.isEmpty()) {
-                    android.util.Log.d("SubModeManager", "Second attempt returned empty, trying focusOutIn")
-                    runCatching { focusOutIn() }.onFailure { e ->
-                        android.util.Log.w("SubModeManager", "Failed to execute focusOutIn", e)
-                    }
-                    actions = runCatching { 
-                        statusArea() 
-                    }.onFailure { e ->
-                        android.util.Log.w("SubModeManager", "Failed to get status area after focusOutIn", e)
-                    }.getOrNull() ?: statusAreaActionsCached
-                    fromStatusMenu = extractLabelsFromStatusArea(actions, currentLabel)
-                }
+                val actions = statusAreaActionsCached
+                val fromStatusMenu = extractLabelsFromStatusArea(actions, currentLabel)
 
                 nameToIdMap = resolveSchemaNameToIdMap(actions, currentLabel)
 
@@ -311,21 +272,6 @@ class SubModeManager(
         }
     }
 
-    /**
-     * Resolve target IME unique name
-     *
-     * @param layoutName Layout name
-     * @return Target IME unique name
-     */
-    private fun resolveTargetImeUniqueName(layoutName: String): String? {
-        return layoutName
-            .let { layout ->
-                allImesFromJson.firstOrNull {
-                    it.uniqueName == layout || it.displayName == layout
-                }?.uniqueName
-            }
-            ?.takeIf { it.isNotBlank() }
-    }
 
     /**
      * Extract submode labels from status area menu

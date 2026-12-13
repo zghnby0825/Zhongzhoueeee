@@ -11,6 +11,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /** Coalesces approval for one host and serializes prompts for different hosts. */
 internal class JsHostApprovalCoordinator(private val scope: CoroutineScope) {
@@ -66,7 +68,12 @@ internal class JsHostApprovalCoordinator(private val scope: CoroutineScope) {
         try {
             val approved = promptLock.withLock {
                 if (isApproved()) true
-                else prompt().also { accepted -> if (accepted) persist() }
+                else {
+                    val accepted = prompt()
+                    currentCoroutineContext().ensureActive()
+                    if (accepted) persist()
+                    accepted
+                }
             }
             request.result.complete(approved)
         } catch (error: CancellationException) {

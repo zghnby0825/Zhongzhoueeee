@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 PREBUILT = {
-    "librime": "librime.a", "spdlog": "libspdlog.a", "leveldb": "libleveldb.a",
+    "librime": "librime.a", "leveldb": "libleveldb.a",
     "lua": "liblua_static.a", "marisa": "libmarisa.a", "opencc": "libopencc.a",
     "yaml-cpp": "libyaml-cpp.a",
 }
@@ -56,7 +56,11 @@ def audit_map(path, cache, prebuilt):
     text = path.read_text()
     assert not re.search(r"\bfcitx(?:5)?::|_Z\S*[56]fcitx", text), "Fcitx C++ symbols in native map"
     abi = cache["ANDROID_ABI"]
-    expected = {(prebuilt / lib / abi / "lib" / name).resolve(): lib for lib, name in PREBUILT.items()}
+    libraries = PREBUILT.copy()
+    header = (prebuilt / "librime" / abi / "include/rime_api.h").read_text(encoding="utf-8")
+    if not re.search(r"^RIME_API void RimeSetLogHandler\(", header, re.MULTILINE):
+        libraries["spdlog"] = "libspdlog.a"
+    expected = {(prebuilt / lib / abi / "lib" / name).resolve(): lib for lib, name in libraries.items()}
     ndk = Path(cache["CMAKE_ANDROID_NDK"]).resolve()
     contributions = defaultdict(set)
     for line in text.splitlines():
@@ -76,7 +80,7 @@ def audit_map(path, cache, prebuilt):
             allowed = archive.name in NDK_ARCHIVES or re.fullmatch(r"libclang_rt\.builtins-[\w-]+\.a", archive.name)
             assert archive.is_relative_to(ndk) and allowed, f"Unexpected static archive: {archive}"
             runtime[archive.name] = len(objects)
-    assert found.keys() == PREBUILT.keys(), f"Missing expected engine archives: {PREBUILT.keys() - found.keys()}"
+    assert found.keys() == libraries.keys(), f"Missing expected engine archives: {libraries.keys() - found.keys()}"
     return {"abi": abi, "static_prebuilt_archives": found, "ndk_archives": runtime,
             "fcitx_cpp_symbols": [], "map_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 

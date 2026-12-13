@@ -27,5 +27,8 @@ EngineLibraryInfo probeExternalEngine(int fd, const std::string& entry,
 bool externalEngineConfiguredFor(const std::string& identity);
 const std::string& selectedEngineIdentity();
 RimeApi* selectedRimeApi();
+#ifdef DIRECT_RIME_HAS_LOG_HANDLER
+decltype(&RimeSetLogHandler) selectedLogHandler();
+#endif
 
 }  // namespace direct_rime

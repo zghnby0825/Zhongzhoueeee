@@ -29,6 +29,12 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.DialogFragment
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.fcitx.fcitx5.android.input.action.TextProcessingAction
+import org.fcitx.fcitx5.android.input.voice.js.JsServiceModeBinding
+import org.fcitx.fcitx5.android.utils.Locales
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.shape.MaterialShapeDrawable
@@ -278,6 +284,7 @@ class MacroEditorDialogFragment : DialogFragment() {
             "clipboard",
             "voice_input",
             "ai_assistant",
+            "text_processing",
             "cursor_move",
             "floating_toggle",
             "split_keyboard",
@@ -1459,13 +1466,49 @@ class MacroEditorDialogFragment : DialogFragment() {
             MaterialAlertDialogBuilder(requireContext())
                 .setTitle(R.string.macro_editor_app_picker_title)
                 .setItems(actionLabels) { _, which ->
-                    onSelect(APP_ACTION_IDS[which])
+                    val actionId = APP_ACTION_IDS[which]
+                    if (actionId == TextProcessingAction.id) {
+                        showTextProcessingActionPicker(onSelect)
+                    } else {
+                        onSelect(actionId)
+                    }
                 }
                 .setNegativeButton(R.string.macro_editor_picker_cancel, null)
                 .show()
         }
 
+        private fun showTextProcessingActionPicker(onSelect: (String) -> Unit) {
+            lifecycleScope.launch {
+                val choices = try {
+                    JsServiceModeBinding.available(Locales.uiLanguageTag)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                if (!isAdded || dialog?.isShowing != true) return@launch
+                val labels = listOf(getString(R.string.js_text_service_default)) + choices.map { it.label + "\n" + it.detail }
+                MaterialAlertDialogBuilder(requireContext())
+                    .setTitle(R.string.js_text_service_choose)
+                    .setItems(labels.toTypedArray()) { _, index ->
+                        if (index == 0) {
+                            onSelect(TextProcessingAction.id)
+                        } else {
+                            val choice = choices[index - 1]
+                            onSelect(requireNotNull(JsServiceModeBinding.encode(
+                                choice.target.pluginId, choice.target.serviceId, choice.target.modeId,
+                            )))
+                        }
+                    }
+                    .setNegativeButton(R.string.macro_editor_picker_cancel, null)
+                    .show()
+            }
+        }
+
         private fun getAppActionLabel(actionId: String): String {
+            JsServiceModeBinding.decode(actionId)?.let { target ->
+                return getString(R.string.js_text_service) + " · " + target.modeId + " · " + target.pluginId
+            }
             return when (actionId) {
                 "theme" -> getString(R.string.theme)
                 "icon_theme" -> getString(R.string.icon_theme)

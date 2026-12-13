@@ -4,9 +4,9 @@ package org.fcitx.fcitx5.android.input.keyboard
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Pure JVM geometry/state tests; source only, not executed locally. */
+/** Pure JVM geometry and gesture arbitration tests. */
 class StrokeGestureTrackerTest {
-    private fun tracker() = StrokeGestureTracker(12f, 1.5f, 300)
+    private fun tracker() = StrokeGestureTracker(12f, 1.5f, 300, touchSlop = 8f)
 
     @Test fun fiveDirectionsAndTurnAreDistinct() {
         val paths = listOf(
@@ -25,7 +25,7 @@ class StrokeGestureTrackerTest {
     @Test fun liftKeepsSmallDirectionChangesThatIntermediateSamplingOmits() {
         for (scale in listOf(1f, 2f, 3f)) {
             for (sign in listOf(-1f, 1f)) {
-                val t = StrokeGestureTracker(12f * scale, 1.5f * scale, 300)
+                val t = StrokeGestureTracker(12f * scale, 1.5f * scale, 300, touchSlop = 8f * scale)
                 t.begin(0f, 0f, 0)
                 t.move(sign * 7f * scale, 20f * scale, 20)
                 assertEquals(StrokeGestureTracker.Stage.CAPTURED, t.stage)
@@ -142,6 +142,19 @@ class StrokeGestureTrackerTest {
         t.begin(0f, 0f, 2000)
         t.move(0f, 100f, 2010)
         assertEquals('s', t.finish())
+    }
+
+    @Test fun dragEligibilityResetsOnDownAndYieldsToAnActualHold() {
+        val t = StrokeGestureTracker(100f, 1.5f, 300, touchSlop = 8f)
+        t.begin(0f, 0f, 0)
+        t.move(0f, 8f, 50)
+        t.move(0f, 100f, 320, held = true)
+        assertEquals(StrokeGestureTracker.Stage.PASSTHROUGH, t.stage)
+
+        t.begin(0f, 0f, 1000)
+        t.move(7f, 7f, 1050)
+        t.move(0f, 100f, 1300)
+        assertEquals(StrokeGestureTracker.Stage.PASSTHROUGH, t.stage)
     }
 
     @Test fun pathStorageAndDurationAreBounded() {

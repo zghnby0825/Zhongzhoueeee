@@ -148,8 +148,11 @@ class FoxyTextEditingUi(
                 }
             }
             is KeyDef.Appearance.ImageText -> {
-                if (appearance.displayText.isNotBlank()) button.setText(appearance.displayText)
-                else button.setIcon(appearance.src)
+                val explicit = key.keyDef.iconSlotOverride
+                if (explicit == null || !button.trySetThemedIcon(explicit)) {
+                    if (appearance.displayText.isNotBlank()) button.setText(appearance.displayText)
+                    else button.setIcon(appearance.src)
+                }
             }
             is KeyDef.Appearance.Image -> {
                 if (themedIconSlot != null) {

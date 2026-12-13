@@ -301,7 +301,16 @@ class PopupEditorActivity : SettingsUiActivity() {
         }
         container.addView(valueLabel)
 
-        val candidatesFlow = DraggableFlowLayout(this)
+        val candidatesFlow = DraggableFlowLayout(this).apply {
+            dragStartHoldTimeMs = 180L
+        }
+        val candidateLongPressDeleteMs = 650L
+        val touchSlop = android.view.ViewConfiguration.get(this).scaledTouchSlop
+        var pendingDeleteRunnable: Runnable? = null
+        fun cancelPendingDelete() {
+            pendingDeleteRunnable?.let { candidatesFlow.removeCallbacks(it) }
+            pendingDeleteRunnable = null
+        }
         container.addView(candidatesFlow, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -333,7 +342,50 @@ class PopupEditorActivity : SettingsUiActivity() {
                     }
                     // 使用 tag 标记原始索引，用于拖拽结束后追踪
                     tag = index
+                    var downX = 0f
+                    var downY = 0f
+                    var longPressTriggered = false
+                    setOnTouchListener { _, event ->
+                        when (event.actionMasked) {
+                            android.view.MotionEvent.ACTION_DOWN -> {
+                                downX = event.x
+                                downY = event.y
+                                longPressTriggered = false
+                                cancelPendingDelete()
+                                val task = Runnable {
+                                    pendingDeleteRunnable = null
+                                    if (candidatesFlow.isDragging) return@Runnable
+                                    longPressTriggered = true
+                                    candidatesFlow.cancelPendingDrag()
+                                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                                    MaterialAlertDialogBuilder(this@PopupEditorActivity)
+                                        .setTitle(R.string.delete)
+                                        .setMessage(getString(R.string.popup_editor_delete_candidate_confirm, value))
+                                        .setPositiveButton(R.string.delete) { _, _ ->
+                                            values.removeAt(index)
+                                            buildCandidates()
+                                        }
+                                        .setNegativeButton(android.R.string.cancel, null)
+                                        .show()
+                                }
+                                pendingDeleteRunnable = task
+                                candidatesFlow.postDelayed(task, candidateLongPressDeleteMs)
+                            }
+                            android.view.MotionEvent.ACTION_MOVE -> {
+                                if (kotlin.math.abs(event.x - downX) > touchSlop ||
+                                    kotlin.math.abs(event.y - downY) > touchSlop) {
+                                    cancelPendingDelete()
+                                }
+                            }
+                            android.view.MotionEvent.ACTION_UP,
+                            android.view.MotionEvent.ACTION_CANCEL -> {
+                                cancelPendingDelete()
+                            }
+                        }
+                        false
+                    }
                     setOnClickListener {
+                        if (longPressTriggered || candidatesFlow.isDragging) return@setOnClickListener
                         TextInputEditText(this@PopupEditorActivity).apply {
                             setText(value)
                             setSelection(text?.length ?: 0)
@@ -351,18 +403,6 @@ class PopupEditorActivity : SettingsUiActivity() {
                                 .setNegativeButton(android.R.string.cancel, null)
                                 .show()
                         }
-                    }
-                    setOnLongClickListener {
-                        MaterialAlertDialogBuilder(this@PopupEditorActivity)
-                            .setTitle(R.string.delete)
-                            .setMessage(getString(R.string.popup_editor_delete_candidate_confirm, value))
-                            .setPositiveButton(R.string.delete) { _, _ ->
-                                values.removeAt(index)
-                                buildCandidates()
-                            }
-                            .setNegativeButton(android.R.string.cancel, null)
-                            .show()
-                        true
                     }
                 }
                 candidatesFlow.addView(candidateChip)
@@ -417,7 +457,9 @@ class PopupEditorActivity : SettingsUiActivity() {
 
         // 设置拖拽监听器
         candidatesFlow.onDragListener = object : DraggableFlowLayout.OnDragListener {
-            override fun onDragStarted(view: View, position: Int) {}
+            override fun onDragStarted(view: View, position: Int) {
+                cancelPendingDelete()
+            }
 
             override fun onDragPositionChanged(from: Int, to: Int) {
                 // 不在这里更新数据，只在 onDragEnded 时根据最终位置更新

@@ -148,7 +148,7 @@ class TextKeyboardLayoutProfileManagerActivity : SettingsUiActivity() {
             .setSingleChoiceItems(labels, checked) { dialog, which ->
                 val target = profiles.getOrNull(which) ?: return@setSingleChoiceItems
                 AppPrefs.getInstance().keyboard.textKeyboardLayoutProfile.setValue(target)
-                ConfigProviders.provider = ConfigProviders.provider
+                ConfigProviders.refreshConfigTargets()
                 selected = target
                 render()
                 dialog.dismiss()
@@ -190,7 +190,7 @@ class TextKeyboardLayoutProfileManagerActivity : SettingsUiActivity() {
             row.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(icon(R.drawable.ic_baseline_check_24, R.string.text_keyboard_layout_manage_activate) {
                 AppPrefs.getInstance().keyboard.textKeyboardLayoutProfile.setValue(profile.name)
-                ConfigProviders.provider = ConfigProviders.provider
+                ConfigProviders.refreshConfigTargets()
                 selected = profile.name
                 expanded.add(profile.name)
                 render()

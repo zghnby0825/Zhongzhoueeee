@@ -97,6 +97,7 @@ class DirectRimeInputTypeOperationsTest {
         owner.engineIdentity = "evo"
         owner.maintenance = true
         assertTrue(runCatching { operations.select(request) { } }.isFailure)
+        owner.maintenance = false
         assertEquals(0, selections)
         assertTrue(!File(owner.user, "test.custom.yaml").exists())
     }

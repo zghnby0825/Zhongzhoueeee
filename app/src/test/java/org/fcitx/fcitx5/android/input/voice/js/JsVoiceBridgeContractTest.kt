@@ -86,6 +86,9 @@ class JsVoiceBridgeContractTest {
                 "socket-1"
             }
             js.function("__n_wsWaitOpen") { null }
+            js.function("__n_wsSendWithSecret") { _ ->
+                error("Secret-frame transport is exercised by JsWebSocketTransportTest")
+            }
             js.function("__n_wsSend") { args ->
                 sent += args.getOrNull(1)?.toString().orEmpty()
                 null

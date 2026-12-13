@@ -442,7 +442,7 @@ class DirectRimeProfileOperationsTest {
         assertEquals("rime", config.current)
         assertTrue(transaction.target.isDirectory)
         assertTrue(transaction.name in profiles())
-        assertTrue(recoveryFailure.suppressed.isEmpty())
+        assertSame(firstFailure, recoveryFailure.suppressed.single())
         assertEquals("previous error", config.error)
         repository.requireProfileMutationIdle()
     }
@@ -461,10 +461,26 @@ class DirectRimeProfileOperationsTest {
         val failure = assertThrows(IllegalArgumentException::class.java) { operation.installImported(transaction) }
 
         assertEquals("Temporary path is not a regular file", failure.message)
+        assertSame(firstFailure, failure.suppressed.single())
         assertEquals(listOf(transaction.name), calls)
         assertEquals(transaction.name, config.current)
         assertTrue(transaction.target.isDirectory)
         assertTrue(transaction.name in profiles())
+        assertEquals("previous error", config.error)
+        repository.requireProfileMutationIdle()
+    }
+
+    @Test fun aFatalFailureAfterPublicationStillBestEffortCleansTheUnregisteredTarget() {
+        val transaction = imported()
+        val fatal = LinkageError("repository linkage failed")
+        config.error = "previous error"
+        val operation = operations(repositoryProvider = { throw fatal })
+
+        assertSame(fatal, assertThrows(LinkageError::class.java) { operation.installImported(transaction) })
+
+        assertFalse(transaction.target.exists())
+        assertFalse(File(config.dataRoot, ".${transaction.name}.importing").exists())
+        assertEquals(listOf("rime"), profiles())
         assertEquals("previous error", config.error)
         repository.requireProfileMutationIdle()
     }

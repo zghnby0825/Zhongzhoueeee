@@ -44,6 +44,28 @@ import kotlin.math.roundToInt
 
 class ToolButton(context: Context) : CustomGestureView(context) {
 
+    /** Includes released buttons whose ripple can still be visible when the toolbar leaves. */
+    internal class PressTracker {
+        private val touched = ArrayList<ToolButton>()
+
+        fun watch(button: ToolButton) { button.pressTracker = this }
+
+        fun record(button: ToolButton) {
+            if (button !in touched) touched.add(button)
+        }
+
+        fun clear() {
+            while (touched.isNotEmpty()) touched.removeAt(touched.lastIndex).clearTransientPressState()
+        }
+    }
+
+    private var pressTracker: PressTracker? = null
+
+    override fun setPressed(pressed: Boolean) {
+        if (pressed && !isPressed) pressTracker?.record(this)
+        super.setPressed(pressed)
+    }
+
     companion object {
         val disableAnimation by AppPrefs.getInstance().advanced.disableAnimation
 

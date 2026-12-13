@@ -2,6 +2,7 @@
 #include "engine-library.h"
 #include "jni-strings.h"
 #include <jni.h>
+#include <android/log.h>
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
@@ -25,6 +26,30 @@ Engine& instance() {
 }
 
 using namespace direct_rime::jni;
+#ifdef DIRECT_RIME_HAS_LOG_HANDLER
+JavaVM* logVm = nullptr;
+jclass nativeLogClass = nullptr;
+jmethodID persistLog = nullptr;
+
+void writeEngineLog(RimeLogLevel level, const char* message) noexcept {
+    const int priorities[] = {ANDROID_LOG_INFO, ANDROID_LOG_WARN, ANDROID_LOG_ERROR, ANDROID_LOG_FATAL};
+    if (level < RIME_LOG_INFO || level > RIME_LOG_FATAL) return;
+    __android_log_write(priorities[level], "rime.direct-android", message);
+    JNIEnv* env = nullptr;
+    const jint status = logVm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    const bool attach = status == JNI_EDETACHED;
+    if (attach) {
+        if (logVm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+    } else if (status != JNI_OK || env->ExceptionCheck()) return;
+    try {
+        LocalRef<jstring> text(env, string(env, message));
+        if (text) env->CallStaticVoidMethod(nativeLogClass, persistLog, static_cast<jint>(level), text.get());
+    } catch (const std::exception&) { /* The logcat copy was already written. */ }
+    // Contain exceptions raised by this callback, including allocation failures.
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (attach) logVm->DetachCurrentThread();
+}
+#endif
 jclass snapshotClass = nullptr;
 jmethodID snapshotConstructor = nullptr;
 jmethodID snapshotReuse = nullptr;
@@ -167,7 +192,18 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
     if (rawInputClass) rawInputConstructor = env->GetMethodID(rawInputClass, "<init>", "(Ljava/lang/String;I)V");
     if (rawInputConstructor) errorClass = cacheClass("java/lang/IllegalStateException");
     if (errorClass) errorConstructor = env->GetMethodID(errorClass, "<init>", "(Ljava/lang/String;)V");
-    if (!snapshotConstructor || !snapshotReuse || !stringArrayClass || !rawInputConstructor || !errorConstructor) {
+    bool logReady = true;
+#ifdef DIRECT_RIME_HAS_LOG_HANDLER
+    if (errorConstructor) nativeLogClass = cacheClass("org/fcitx/directrime/Native");
+    if (nativeLogClass) persistLog = env->GetStaticMethodID(nativeLogClass, "persistEngineLog", "(ILjava/lang/String;)V");
+    logReady = persistLog != nullptr;
+    logVm = vm;
+#endif
+    if (!snapshotConstructor || !snapshotReuse || !stringArrayClass || !rawInputConstructor || !errorConstructor || !logReady) {
+#ifdef DIRECT_RIME_HAS_LOG_HANDLER
+        if (nativeLogClass) env->DeleteGlobalRef(nativeLogClass);
+        nativeLogClass = nullptr;
+#endif
         if (snapshotClass) env->DeleteGlobalRef(snapshotClass);
         if (stringArrayClass) env->DeleteGlobalRef(stringArrayClass);
         if (rawInputClass) env->DeleteGlobalRef(rawInputClass);
@@ -188,6 +224,10 @@ extern "C" JNIEXPORT void JNICALL JNI_OnUnload(JavaVM* vm, void*) {
     JNIEnv* env = nullptr;
     if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return;
     clearSnapshotCache(env);
+#ifdef DIRECT_RIME_HAS_LOG_HANDLER
+    env->DeleteGlobalRef(nativeLogClass);
+    nativeLogClass = nullptr;
+#endif
     env->DeleteGlobalRef(snapshotClass);
     env->DeleteGlobalRef(stringArrayClass);
     env->DeleteGlobalRef(rawInputClass);
@@ -209,7 +249,13 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(start)(JNIEnv* env, jobject, jstrin
         if (engineStarted) throw std::logic_error("direct Rime is already started");
         const auto identity = direct_rime::selectedEngineIdentity();
         auto& slot = engineSlots[identity];
-        if (!slot) slot = std::make_unique<Engine>(direct_rime::selectedRimeApi());
+        if (!slot) {
+            direct_rime::EngineLog log{};
+#ifdef DIRECT_RIME_HAS_LOG_HANDLER
+            log = {direct_rime::selectedLogHandler(), writeEngineLog};
+#endif
+            slot = std::make_unique<Engine>(direct_rime::selectedRimeApi(), log);
+        }
         engine = slot.get();
         instance().start(string(env, shared), string(env, user), string(env, version), fullCheck,
                          minLogLevel);

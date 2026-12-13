@@ -2,12 +2,12 @@
 package org.fcitx.fcitx5.android.input.voice.js
 
 import com.dokar.quickjs.QuickJs
-import com.dokar.quickjs.binding.asyncFunction
+
 import kotlinx.coroutines.delay
 
 /** QuickJS has no browser timers. A bounded coroutine delay remains cancellable with the app. */
 internal fun installJsAppDelay(js: QuickJs, ensureCurrent: suspend () -> Unit) {
-    js.asyncFunction("__n_appSleep") { args ->
+    js.hostAsyncFunction("__n_appSleep") { args ->
         ensureCurrent()
         val milliseconds = (args.getOrNull(0) as? Number)?.toDouble()
         require(milliseconds != null && milliseconds.isFinite() &&

@@ -2,6 +2,11 @@
 patches/*.patch -whitespace
 app/src/main/assets/clearurls/* text eol=lf
 
+# The stroke generator and APK verifier hash these exact bytes.
+tools/stroke-data/sources/stroke.dict.yaml text eol=lf
+tools/stroke-data/sources/stroke-order.tsv text eol=lf
+native/rime-data/stroke-filter.tsv text eol=lf
+
 # Keep bundled layout knowledge consistent with its canonical UTF-8/LF hashes.
 app/src/main/assets/assistants/layout/**/*.md text eol=lf
 app/src/main/assets/assistants/layout/**/*.json text eol=lf
@@ -11,3 +16,9 @@ app/src/main/assets/assistants/rime/foxy/** -text
 app/src/main/assets/assistants/rime/*.md text eol=lf
 app/src/main/assets/assistants/rime/references/*.md text eol=lf
 app/src/main/assets/assistants/rime/*.json text eol=lf
+
+# Preserve the exact source bytes of vendored Foxy tool scripts.
+app/src/main/assets/bundled/js-apps/zdic-foxy.js -text
+app/src/main/assets/bundled/js-apps/baidu-baike-foxy.js -text
+app/src/main/assets/bundled/js-apps/today-foxy.js -text
+app/src/test/resources/js/foxy-2048-v1.0.3.js -text

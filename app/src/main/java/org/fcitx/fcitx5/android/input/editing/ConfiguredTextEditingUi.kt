@@ -100,10 +100,12 @@ class ConfiguredTextEditingUi(
             else -> null
         }
         if (fallback != null) button.setIcon(fallback) else button.setText(label(key))
-        val slot = if (selecting && key in selectingKeys) "text_editor.select_locked" else key.keyDef.effectiveIconSlot
-        if (slot != null && !button.trySetThemedIcon(slot) && selecting) {
-            key.keyDef.effectiveIconSlot?.let { button.trySetThemedIcon(it) }
+        if (selecting && key in selectingKeys) {
+            val explicit = key.keyDef.iconSlotOverride
+            if (explicit != null && explicit != "text_editor.select" && button.trySetThemedIcon(explicit)) return
+            if (button.trySetThemedIcon("text_editor.select_locked")) return
         }
+        key.keyDef.effectiveIconSlot?.let { button.trySetThemedIcon(it) }
     }
 
     override val root: View = object : ViewGroup(context) {

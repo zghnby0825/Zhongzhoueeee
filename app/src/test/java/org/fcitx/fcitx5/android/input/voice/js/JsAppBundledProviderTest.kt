@@ -54,6 +54,19 @@ class JsAppBundledProviderTest {
         assertTrue(spec.id in JsVoiceProviders.builtInIds())
     }
 
+    @Test fun bundledTodayIsDiscoverableAsANetworkOnlyApp() {
+        val spec = requireNotNull(JsVoiceProviders.builtInSpecOf("js:today-foxy"))
+        assertTrue(spec.builtIn)
+        assertFalse(spec.hasVoice)
+        assertEquals("Today", spec.label)
+        assertEquals("1.0.7", spec.version)
+        assertEquals(setOf("api.ankio.net"), spec.hosts)
+        assertEquals("today", spec.apps.single().id)
+        assertEquals(setOf("network.request"), spec.apps.single().permissions)
+        assertEquals("bundled/js-apps/today-foxy.js", (spec.source as JsVoiceProviders.Source.Asset).path)
+        assertTrue(spec.id in JsVoiceProviders.builtInIds())
+    }
+
     @Test fun oldImportedAssistantCannotShadowTheFixedBundledVersionOrEraseItsSettings() = runBlocking {
         val script = """
             foxy.plugin.register({id:'llm-assistant',version:'1.1',hosts:[],features:[]});
@@ -66,7 +79,7 @@ class JsAppBundledProviderTest {
             JsVoiceProviders.reload()
             val spec = JsVoiceProviders.specOf("js:llm-assistant")!!
             assertTrue(spec.builtIn)
-            assertEquals("1.24.0-fx", spec.version)
+            assertEquals("1.25.0-fx", spec.version)
             assertTrue(JsVoiceProviders.readScript(spec).contains("lastResultRequest"))
             assertEquals("https://saved.example/v1", JsVoiceSettingsStore.value(spec.id, "customUrl"))
             assertEquals(script, JsVoicePluginStore.readScript("llm-assistant"))

@@ -19,6 +19,7 @@ import org.fcitx.fcitx5.android.core.InputKeyGate
 import org.fcitx.fcitx5.android.core.DirectRimeBackend
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.core.FcitxAPI
+import org.fcitx.fcitx5.android.core.FcitxImmediateState
 import org.fcitx.fcitx5.android.core.FcitxLifecycle
 import org.fcitx.fcitx5.android.core.lifeCycleScope
 import org.fcitx.fcitx5.android.core.whenReady
@@ -39,6 +40,78 @@ import kotlin.concurrent.withLock
  */
 class FcitxDisconnectedException(connectionName: String) :
     IllegalStateException("$connectionName is disconnected")
+
+/**
+ * Connection implementation shared by the daemon object. Keeping this internal rather than
+ * anonymous lets JVM tests exercise the exact immediate-read wiring without a native engine.
+ */
+internal class DaemonFcitxConnection(
+    private val name: String,
+    private val clients: Map<String, FcitxConnection>,
+    private val engine: InputEngine,
+    private val fcitxImpl: InputEngineApi,
+) : FcitxConnection {
+
+    /**
+     * Throws [FcitxDisconnectedException] rather than CancellationException.
+     *
+     * In coroutine semantics a CancellationException means normal cancellation, so structured
+     * concurrency swallowed it: callers could not tell a real failure from a cancellation and
+     * no catch/onFailure branch ever ran (see C31).
+     */
+    private inline fun <T> ensureConnected(block: () -> T): T =
+        if (name in clients)
+            block()
+        else throw FcitxDisconnectedException(name)
+
+    override fun <T> runImmediately(block: FcitxImmediateState.() -> T): T {
+        return try {
+            ensureConnected {
+                // runImmediately exposes only thread-safe published state and runs on the caller.
+                // The helper only retains lifecycle cancellation; suspending owner operations
+                // remain on runOnReady/runIfReady.
+                runImmediatelyInContext(engine.lifeCycleScope.coroutineContext) {
+                    block(fcitxImpl.immediateSnapshot())
+                }
+            }
+        } catch (e: FcitxDisconnectedException) {
+            Timber.d("Connection $name disconnected, cancelling operation")
+            throw e
+        }
+    }
+
+    override suspend fun <T> runOnReady(block: suspend FcitxAPI.() -> T): T {
+        return try {
+            ensureConnected {
+                engine.lifecycle.whenReady { block(fcitxImpl) }
+            }
+        } catch (e: FcitxDisconnectedException) {
+            Timber.d("Connection $name disconnected while waiting for ready")
+            throw e
+        }
+    }
+
+    override fun runIfReady(block: suspend FcitxAPI.() -> Unit) {
+        try {
+            ensureConnected {
+                if (engine.isReady)
+                    engine.lifeCycleScope.launch {
+                        block(fcitxImpl)
+                    }
+            }
+        } catch (e: FcitxDisconnectedException) {
+            // runIfReady is best-effort by contract, so this stays swallowed — but now it
+            // only swallows this one specific condition.
+            Timber.d("Connection $name disconnected, skipping operation")
+        }
+    }
+
+    override val lifecycleScope: CoroutineScope
+        get() = engine.lifecycle.lifecycleScope
+
+    override val interactiveDispatcher
+        get() = engine.interactiveDispatcher
+}
 
 /**
  * Own the Direct Rime backend and share its lifecycle through named connections.
@@ -69,73 +142,13 @@ object FcitxDaemon {
 
     fun isCurrentInputSession(generation: Long): Boolean = generation == 0L || generation == engine.inputSession
 
-    private fun mkConnection(name: String) = object : FcitxConnection {
-
-        /**
-         * Throws [FcitxDisconnectedException], not `CancellationException`.
-         *
-         * In coroutine semantics a CancellationException means "this work was cancelled
-         * normally", so structured concurrency swallowed it: callers could not tell a real
-         * failure from a cancellation and no catch/onFailure branch ever ran (see C31).
-         */
-        private inline fun <T> ensureConnected(block: () -> T): T =
-            if (name in clients)
-                block()
-            else throw FcitxDisconnectedException(name)
-
-        override fun <T> runImmediately(block: suspend FcitxAPI.() -> T): T {
-            return try {
-                ensureConnected {
-                    // runImmediately's contract is a non-blocking read on the caller.
-                    // Passing Dispatchers.Default here blocked the UI behind a worker
-                    // even for volatile caches. Native APIs still dispatch to rime-main.
-                    runImmediatelyInContext(engine.lifeCycleScope.coroutineContext) {
-                        block(fcitxImpl)
-                    }
-                }
-            } catch (e: FcitxDisconnectedException) {
-                Timber.d("Connection $name disconnected, cancelling operation")
-                throw e
-            }
-        }
-
-        override suspend fun <T> runOnReady(block: suspend FcitxAPI.() -> T): T {
-            return try {
-                ensureConnected {
-                    engine.lifecycle.whenReady { block(fcitxImpl) }
-                }
-            } catch (e: FcitxDisconnectedException) {
-                Timber.d("Connection $name disconnected while waiting for ready")
-                throw e
-            }
-        }
-
-        override fun runIfReady(block: suspend FcitxAPI.() -> Unit) {
-            try {
-                ensureConnected {
-                    if (engine.isReady)
-                        engine.lifeCycleScope.launch {
-                            block(fcitxImpl)
-                        }
-                }
-            } catch (e: FcitxDisconnectedException) {
-                // runIfReady is best-effort by contract, so this stays swallowed — but now it
-                // only swallows this one specific condition.
-                Timber.d("Connection $name disconnected, skipping operation")
-            }
-        }
-
-        override val lifecycleScope: CoroutineScope
-            get() = engine.lifecycle.lifecycleScope
-
-        override val interactiveDispatcher
-            get() = engine.interactiveDispatcher
-
-    }
+    private fun mkConnection(name: String) = DaemonFcitxConnection(name, clients, engine, fcitxImpl)
 
     private val lock = ReentrantLock()
+    private val controlPlaneIdle = lock.newCondition()
 
     private val clients = mutableMapOf<String, FcitxConnection>()
+    private var controlPlaneLeases = 0
     private var userDataIoInProgress = false
     private var shutdownRequested = false
 
@@ -144,7 +157,34 @@ object FcitxDaemon {
 
     /** Check on the engine owner before updating resources; backup waits for that owner to stop. */
     internal fun requireUserDataAvailable() = lock.withLock {
-        check(!userDataIoInProgress) { "用户数据正在备份或恢复，请完成后重试万象更新" }
+        check(!userDataIoInProgress) { "用户数据正在备份或恢复，请完成后重试" }
+    }
+
+    /** Revalidation point for owner-critical management commits during daemon shutdown. */
+    internal fun requireNotShuttingDown() = lock.withLock {
+        check(!shutdownRequested) { "The input engine is shutting down." }
+    }
+
+    /**
+     * Excludes backup/restore while a management control plane prepares or publishes files.
+     * The lease is process-local and non-reentrant; callers must not expose it to input code.
+     */
+    internal fun controlPlaneLease(): AutoCloseable {
+        lock.withLock {
+            check(!userDataIoInProgress) { "用户数据正在备份或恢复，请完成后重试" }
+            check(!shutdownRequested) { "The input engine is shutting down." }
+            controlPlaneLeases++
+        }
+        var released = false
+        return AutoCloseable {
+            lock.withLock {
+                if (!released) {
+                    released = true
+                    controlPlaneLeases--
+                    if (controlPlaneLeases == 0) controlPlaneIdle.signal()
+                }
+            }
+        }
     }
 
     /**
@@ -249,7 +289,16 @@ object FcitxDaemon {
         lock.withLock {
             check(!userDataIoInProgress) { "A user data backup or restore is already in progress." }
             check(!shutdownRequested) { "The input engine is shutting down." }
+            // Mark exclusion first so new control planes fail fast, then drain leases that
+            // already started. Only after that point may the engine owner be stopped.
             userDataIoInProgress = true
+            var draining = true
+            try {
+                while (controlPlaneLeases > 0) controlPlaneIdle.await()
+                draining = false
+            } finally {
+                if (draining) userDataIoInProgress = false
+            }
         }
         try {
             engine.stop()

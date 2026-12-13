@@ -2,8 +2,14 @@
 package org.fcitx.fcitx5.android.data
 
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.fcitx.fcitx5.android.FcitxApplication
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+import org.fcitx.fcitx5.android.data.theme.IconThemeManager
+import org.fcitx.fcitx5.android.data.theme.ThemeFilesManager
+import org.fcitx.fcitx5.android.data.theme.ThemeManager
+import org.fcitx.fcitx5.android.data.theme.ThemePreset
+import org.fcitx.fcitx5.android.input.config.ConfigProviders
 import org.fcitx.fcitx5.android.input.config.UserConfigFiles
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.editor.EditorApplicationShadow
 import org.fcitx.fcitx5.android.utils.appContext
@@ -36,6 +42,74 @@ class BundledPresetsUpgradeTest {
     private fun install(file: File) = install(asset, file, current)
 
     @Before fun clearHandledVersions() { handled.clear() }
+
+    private fun oldSkin(fixture: String): String = requireNotNull(
+        javaClass.getResourceAsStream("/bundled/themes-before-skin-bundles/$fixture.json")
+    ).bufferedReader().use { it.readText().replace("\r\n", "\n") }
+
+    @Test fun caramelRetiresOriginalsMigratesSelectionsAndKeepsSameLengthEdits() {
+        val themes = File(appContext.getExternalFilesDir(null), "theme").apply { mkdirs() }
+        val dawn = File(themes, "Caramel Dawn.json").apply { writeText(oldSkin("dawn")) }
+        val ember = File(themes, "Caramel Ember.json")
+        val edited = oldSkin("ember").replaceFirst("-14213860", "-14213861")
+        ember.writeText(edited)
+        val prefs = ThemeManager.prefs
+        fun rescan() = ThemeManager.refreshThemes(ThemeFilesManager.listThemes())
+        rescan()
+        prefs.normalModeTheme.setValue(ThemeFilesManager.decodeDefinition(dawn.readText()).first)
+        prefs.lightModeTheme.setValue(prefs.normalModeTheme.getValue())
+        prefs.darkModeTheme.setValue(ThemeFilesManager.decodeDefinition(edited).first)
+        ReflectionHelpers.callInstanceMethod<Unit>(BundledPresets, "install")
+        rescan()
+        assertFalse(dawn.exists())
+        assertEquals(edited, ember.readText())
+        assertEquals("焦糖·浅色", prefs.normalModeTheme.storedName())
+        assertEquals("焦糖·浅色", prefs.lightModeTheme.storedName())
+        assertEquals("Caramel Ember", prefs.darkModeTheme.storedName())
+        assertTrue(ThemeManager.getAllThemeFamilies().single { it.displayName == "焦糖" }.isDualMode)
+
+        ember.writeText(oldSkin("ember").replace("\n", "\r\n"))
+        ReflectionHelpers.callInstanceMethod<Unit>(BundledPresets, "install")
+        rescan()
+        assertFalse(ember.exists())
+        assertEquals("焦糖·深色", prefs.darkModeTheme.storedName())
+    }
+
+    @Test fun caramelRetirementWaitsUntilBothReplacementsCanBeSelected() {
+        val themes = File(appContext.getExternalFilesDir(null), "theme").apply { mkdirs() }
+        val dawn = File(themes, "Caramel Dawn.json").apply { writeText(oldSkin("dawn")) }
+        val ember = File(themes, "Caramel Ember.json").apply { writeText(oldSkin("ember")) }
+        val dark = File(themes, "焦糖·深色.json").apply { writeText("{broken") }
+        ReflectionHelpers.callInstanceMethod<Unit>(BundledPresets, "install")
+        assertEquals(oldSkin("dawn"), dawn.readText())
+        assertEquals(oldSkin("ember"), ember.readText())
+        assertEquals("{broken", dark.readText())
+
+        ThemeFilesManager.saveThemeFiles(ThemePreset.PixelDark.deriveCustomNoBackground("焦糖·深色"))
+        ReflectionHelpers.callInstanceMethod<Unit>(BundledPresets, "install")
+        assertFalse(dawn.exists())
+        assertFalse(ember.exists())
+    }
+
+    @Test fun installedKitsUpgradeOldDefinitionsAndApplyTheirIconAndFontBindingsOnSelection() {
+        val ext = requireNotNull(appContext.getExternalFilesDir(null))
+        val themeDir = File(ext, "theme").apply { mkdirs() }
+        File(themeDir, "水彩.json").writeText(oldSkin("watercolor").replace("\n", "\r\n"))
+        File(themeDir, "普蓝.json").writeText(oldSkin("prussian"))
+        repeat(2) { ReflectionHelpers.callInstanceMethod<Unit>(BundledPresets, "install") }
+        ThemeManager.refreshThemes(ThemeFilesManager.listThemes())
+        runBlocking { IconThemeManager.reconcileScans() }
+        for (name in listOf("水彩", "普蓝")) {
+            val kit = ThemeManager.getAllThemeFamilies().single { it.displayName == name }
+            ThemeManager.selectThemeFamily(kit)
+            assertEquals(name, IconThemeManager.activeTheme.name)
+            assertTrue(IconThemeManager.activeTheme.icons.isNotEmpty())
+            val config = requireNotNull(UserConfigFiles.themeFontsetJson(name))
+            assertEquals(config, ConfigProviders.fontsetFile())
+            assertEquals(listOf("字体图标.otf"), ConfigProviders.readFontsetPathMapSnapshot().getOrThrow()!!.value["key_alt_font"])
+            assertArrayEquals(File("src/main/assets/bundled/fonts/字体图标.otf").readBytes(), File(config.parentFile, "字体图标.otf").readBytes())
+        }
+    }
 
     @Test fun upgradingTheActualPreviousThemeInstallsTheNewBundledIcons() {
         val old = previous()
@@ -81,9 +155,77 @@ class BundledPresetsUpgradeTest {
         assertArrayEquals(current, destination.readBytes())
     }
 
+    @Test fun watercolorKitUpgradesThePreviousShiftSetAndKeepsUserChanges() {
+        val old = requireNotNull(javaClass.getResourceAsStream("/bundled/watercolor-icons-before-shift-restore.json.gz"))
+            .use { stream -> java.util.zip.GZIPInputStream(stream).bufferedReader(Charsets.UTF_8).use { it.readText() } }
+        val expected = File("src/main/assets/bundled/icon_themes/水彩.json").readText().replace("\r\n", "\n").encodeToByteArray()
+        val file = File(appContext.getExternalFilesDir(null), "icon_themes/水彩.json")
+        file.parentFile!!.mkdirs()
+        for (released in listOf(old, old.replace("\n", "\r\n"))) {
+            file.writeText(released)
+            ReflectionHelpers.callInstanceMethod<Unit>(BundledPresets, "install")
+            assertArrayEquals(expected, file.readBytes())
+        }
+        val edited = old.replaceFirst("\"水彩\"", "\"自绘\"").encodeToByteArray()
+        assertEquals(old.encodeToByteArray().size, edited.size)
+        assertFalse(old.encodeToByteArray().contentEquals(edited))
+        file.writeBytes(edited)
+        ReflectionHelpers.callInstanceMethod<Unit>(BundledPresets, "install")
+        assertArrayEquals(edited, file.readBytes())
+    }
+
+    @Test fun watercolorLookupUpgradeRecognizesBothPreviousLineEndingsAndPreservesSameLengthEdits() {
+        val assetPath = "bundled/icon_themes/水彩.json"
+        val old = requireNotNull(javaClass.getResourceAsStream(
+            "/bundled/watercolor-icons-before-lookup-icons.json.gz"
+        )).use { java.util.zip.GZIPInputStream(it).use { stream -> stream.readBytes() } }
+        assertEquals(272705, old.size)
+        assertEquals("ee97107157face6e5defc8ca4219d856c9cf1fca2f4abf0cc47e573795b950ca",
+            java.security.MessageDigest.getInstance("SHA-256").digest(old).toHexString())
+        val expected = File("src/main/assets/$assetPath").readText().replace("\r\n", "\n").encodeToByteArray()
+        for ((size, released) in listOf(
+            272705 to old,
+            272839 to old.decodeToString().replace("\n", "\r\n").encodeToByteArray(),
+        )) {
+            assertEquals(size, released.size)
+            val destination = temp.newFile().apply { writeBytes(released) }
+            handled.add("$assetPath#${expected.size}")
+            assertEquals(1, install(assetPath, destination, expected))
+            assertArrayEquals(expected, destination.readBytes())
+            assertEquals(0, install(assetPath, destination, expected))
+            val edited = released.decodeToString().replaceFirst("\"水彩\"", "\"自绘\"").encodeToByteArray()
+            assertEquals(released.size, edited.size)
+            assertFalse(released.contentEquals(edited))
+            destination.writeBytes(edited)
+            assertEquals(0, install(assetPath, destination, expected))
+            assertArrayEquals(edited, destination.readBytes())
+        }
+    }
+
+    @Test fun watercolorTodayUpgradeReplacesTheOriginalBundleAndKeepsSameLengthEdits() {
+        val assetPath = "bundled/icon_themes/水彩.json"
+        val previous = requireNotNull(javaClass.getResourceAsStream(
+            "/bundled/watercolor-icons-before-today.json.gz"
+        )).use { java.util.zip.GZIPInputStream(it).use { stream -> stream.readBytes() } }
+        assertEquals(289976, previous.size)
+        val current = File("src/main/assets/$assetPath").readText().replace("\r\n", "\n").encodeToByteArray()
+        for (released in listOf(previous, previous.decodeToString().replace("\n", "\r\n").encodeToByteArray())) {
+            val destination = temp.newFile().apply { writeBytes(released) }
+            handled.add("$assetPath#${current.size}")
+            assertEquals(1, install(assetPath, destination, current))
+            assertArrayEquals(current, destination.readBytes())
+            assertEquals(0, install(assetPath, destination, current))
+            val edited = released.decodeToString().replaceFirst("\"水彩\"", "\"自绘\"").encodeToByteArray()
+            assertEquals(released.size, edited.size)
+            destination.writeBytes(edited)
+            assertEquals(0, install(assetPath, destination, current))
+            assertArrayEquals(edited, destination.readBytes())
+        }
+    }
+
     @Test fun lengthAloneNeverAuthorizesReplacingReleasedAssets() {
         val released = mapOf(
-            "bundled/icon_themes/水彩.json" to listOf(183743, 188289, 262232, 264678, 269247, 266801),
+            "bundled/icon_themes/水彩.json" to listOf(183743, 188289, 262232, 264678, 269247, 266801, 272667, 272801, 273016, 272705, 272839, 289976, 290112),
             "bundled/icon_themes/普蓝.json" to listOf(62181, 83553, 105328),
             "bundled/keyboard_layouts/TextKeyboardLayout.水彩.json" to listOf(30782, 29432, 34547, 35444),
             "bundled/keyboard_layouts/TextKeyboardLayout.普蓝.json" to listOf(9436, 9902, 13424),

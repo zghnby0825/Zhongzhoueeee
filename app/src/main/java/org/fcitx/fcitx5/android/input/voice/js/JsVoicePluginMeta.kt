@@ -48,7 +48,7 @@ internal data class JsVoicePluginMeta(
         const val DEFAULT_SAMPLE_RATE = 16000
 
         /**
-         * Foxy 的插件源码上限（256 KiB）。这既是 QuickJS 求值预算，也是「用户导入一个文件」的
+         * 本宿主的插件源码上限（256 KiB）。这既是 QuickJS 求值预算，也是「用户导入一个文件」的
          * 合理体积上限——超过它更可能是选错了文件（APK、压缩包），早点拒绝比求值崩掉好解释。
          */
         const val MAX_SCRIPT_BYTES = 256 * 1024
@@ -206,6 +206,6 @@ internal data class JsPluginApp(val id: String, val label: String, val permissio
     }
     companion object {
         val PERMISSIONS = setOf("editor.read_selection", "editor.read_text", "editor.composition",
-            "editor.commit", "network.request", "credentials.list")
+            "editor.commit", "network.request", "credentials.list", "services.invoke")
     }
 }

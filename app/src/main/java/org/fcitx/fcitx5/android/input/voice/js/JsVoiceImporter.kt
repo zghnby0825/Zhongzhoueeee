@@ -50,6 +50,7 @@ internal object JsVoiceImportPolicy {
         meta: JsVoicePluginMeta,
         builtInIds: Set<String>,
         target: JsVoiceProviders.Spec? = null,
+        hasServices: Boolean = false,
     ): JsVoiceImportResult.Failure.Reason? {
         if (!JsVoicePluginMeta.isValidId(meta.id)) {
             return JsVoiceImportResult.Failure.Reason.INVALID_ID
@@ -71,7 +72,7 @@ internal object JsVoiceImportPolicy {
             protectedTarget.apps.any { oldApp -> meta.apps.none { it.id == oldApp.id } }) {
             return JsVoiceImportResult.Failure.Reason.INCOMPATIBLE_TARGET
         }
-        if (meta.voiceAsr == null && meta.apps.isEmpty()) {
+        if (meta.voiceAsr == null && meta.apps.isEmpty() && !hasServices) {
             return JsVoiceImportResult.Failure.Reason.NO_VOICE_FEATURE
         }
         if (meta.voiceAsr != null && meta.hosts.isEmpty()) {
@@ -140,7 +141,12 @@ internal object JsVoiceImporter {
             } else {
                 null
             }
-            JsVoiceImportPolicy.validate(meta, builtInIds, target)?.let { reason ->
+            // Services are accepted only from this initialized engine, never a self-reported meta flag.
+            val hasServices = JsVoiceServices.parseServices(
+                JsVoiceRuntime.withAppExecution(js) { js.evaluate<String>("__servicesJson()") },
+                meta.providerId, meta.displayName,
+            ).isNotEmpty()
+            JsVoiceImportPolicy.validate(meta, builtInIds, target, hasServices)?.let { reason ->
                 val detail = if (reason == JsVoiceImportResult.Failure.Reason.INVALID_ID) meta.id
                     else meta.rejectedHosts.joinToString(", ")
                 return JsVoiceImportResult.Failure(reason, detail)

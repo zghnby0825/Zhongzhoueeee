@@ -17,6 +17,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = FcitxApplication::class, shadows = [EditorApplicationShadow::class])
@@ -48,6 +51,38 @@ class KeyFaceIconRenderingTest {
 
     private fun pair(available: Int, size: Int = 32) =
         IconThemeManager.resolveKeyFaceIcon(null, listOf(left, right), size, available, ink, false)
+
+    @Test fun keyboardAndDropdownRenderTheSameGradientAtIndependentSizes() {
+        val graphic = svg("0 0 32 32", """
+            <defs><linearGradient id="g"><stop offset="0" stop-color="#e06020"/>
+                <stop offset="1" stop-color="#2060e0"/></linearGradient></defs>
+            <path d="M2 2h28v28H2z" fill="url(#g)"/>
+        """.trimIndent())
+        withIcons(mapOf(left to graphic, custom to graphic)) {
+            fun thumbnail(slot: String, size: Int): Bitmap =
+                (requireNotNull(IconThemeManager.resolveIconDrawableInfo(slot, size, ink)).drawable as BitmapDrawable).bitmap
+            val sizes = 24..35
+            val references = sizes.associateWith { thumbnail(left, it) }
+            thumbnail(custom, 16) // All workers share the parsed document, but each requested bitmap is new.
+            val start = CountDownLatch(1)
+            val pool = Executors.newFixedThreadPool(4)
+            try {
+                val results = sizes.map { size -> pool.submit<Bitmap> {
+                    start.await()
+                    if (size % 2 == 0) thumbnail(custom, size)
+                    else (requireNotNull(single(custom, size = size)).drawable as BitmapDrawable).bitmap
+                } }
+                start.countDown()
+                for ((size, result) in sizes.zip(results)) {
+                    val actual = result.get(10, TimeUnit.SECONDS)
+                    assertTrue("gradient at $size px", references.getValue(size).sameAs(actual))
+                    assertEquals(255, Color.alpha(actual.getPixel(size / 2, size / 2)))
+                }
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+    }
 
     private fun KeyFaceIconInfo.drawn(): Bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888).also {
         if (tintWithTheme) drawable.setTint(ink)

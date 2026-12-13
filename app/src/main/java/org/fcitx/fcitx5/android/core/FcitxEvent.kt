@@ -256,6 +256,11 @@ sealed class FcitxEvent<T>(open val data: T) {
         data class Data(val reason: Reason, val oldInputMethod: String)
     }
 
+    /** An ordered side effect: presentation and statistics must never merge across this event. */
+    data class InputBarrierEvent(val id: Long) : FcitxEvent<Long>(id) {
+        override val eventType = EventType.InputBarrier
+    }
+
     enum class EventType {
         Candidate,
         Commit,
@@ -269,6 +274,7 @@ sealed class FcitxEvent<T>(open val data: T) {
         PagedCandidate,
         SwitchInputMethod,
         StatisticsKey,
-        StatisticsKeys
+        StatisticsKeys,
+        InputBarrier
     }
 }

@@ -449,6 +449,27 @@ class KeyEditorFormTest {
         assertEquals("keys.letter.q", result!!["iconSlot"])
     }
 
+    @Test fun everyEditableKeyCanSetAndClearAnIconSlotWithoutChangingItsDefinition() = page { activity ->
+        val slotLabel = activity.getString(R.string.layout_editor_icon_slot)
+        for (type in KeyboardEditorUiBuilder.KEY_TYPES) {
+            val args = options(mapOf("type" to type, "main" to "a", "alt" to "1", "label" to "A"))
+            val form = KeyEditorForm(activity, args)
+            val original = requireNotNull(form.validatedDraft(false)) { type }
+            val slot = field(form, slotLabel) as android.widget.AutoCompleteTextView
+            if (type == "SpaceKey") assertEquals("keys.space", slot.adapter.getItem(0))
+            slot.setText("  custom.logo  ", false)
+            assertTrue(type, form.hasChanges())
+            assertEquals(type, original + ("iconSlot" to "custom.logo"), form.validatedDraft(false))
+            val state = Bundle().also(form::saveState)
+            val restored = KeyEditorForm(activity, args, state)
+            val restoredSlot = field(restored, slotLabel)
+            assertEquals(type, "custom.logo", restoredSlot.text.toString())
+            restoredSlot.setText("")
+            assertEquals(type, original, restored.validatedDraft(false))
+            assertFalse(type, restored.hasChanges())
+        }
+    }
+
     /**
      * 覆盖编辑器打开的只是「合成态覆盖」这层定义，父键的槽位根本不会传进来；
      * 因此这里读到的 iconSlot 一定是覆盖键自己的，必须原样保存。
@@ -459,9 +480,11 @@ class KeyEditorFormTest {
     @Test fun composeOverrideKeepsItsOwnIconSlot() = page { activity ->
         val args = options(mapOf("type" to "MacroKey", "label" to "q", "iconSlot" to "keys.letter.q"))
             .putExtra(KeyEditorForm.EXTRA_COMPOSE_OVERRIDE_EDITOR_MODE, true)
-        val result = KeyEditorForm(activity, args).validatedDraft(false)
-        assertNotNull(result)
-        assertEquals("keys.letter.q", result!!["iconSlot"])
+        val form = KeyEditorForm(activity, args)
+        val field = field(form, activity.getString(R.string.layout_editor_icon_slot))
+        assertEquals("keys.letter.q", field.text.toString())
+        field.setText("keys.letter.w")
+        assertEquals("keys.letter.w", form.validatedDraft(false)!!["iconSlot"])
     }
 
     /** 父键与它的合成态覆盖各有各的槽位：保存父键时两边都不能被改写成对方的。 */

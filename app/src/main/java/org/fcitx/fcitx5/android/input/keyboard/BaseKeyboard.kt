@@ -1,8 +1,10 @@
-/*
+﻿/*
  * SPDX-License-Identifier: LGPL-2.1-or-later
  * SPDX-FileCopyrightText: Copyright 2021-2025 Fcitx5 for Android Contributors
  */
 package org.fcitx.fcitx5.android.input.keyboard
+
+import org.fcitx.fcitx5.android.utils.P4ViewTiming
 
 import android.annotation.SuppressLint
 import android.os.Build
@@ -183,43 +185,51 @@ abstract class BaseKeyboard(
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        if (!::keyRows.isInitialized) return
-        val letterKeys = keyRows.asSequence().flatMap { it.children }
-            .filterIsInstance<TextKeyView>()
-            .filter { it.visibility == View.VISIBLE && it.measuredWidth > 0 && it.measuredHeight > 0 &&
-                it.iconLayer?.isLetterIcon == true }
-            .toList()
-        val shrinkLimit = letterKeys.mapNotNull { it.iconLayer?.shrinkToFitSizePx }.minOrNull()
-        val sharedSize = shrinkLimit?.let { limit ->
-            minOf(limit, letterKeys.mapNotNull { it.iconLayer?.preferredVisibleLetterSizePx }.minOrNull() ?: limit)
-        }
-        for (key in letterKeys) {
-            if (key.iconLayer?.applySharedLetterSize(sharedSize) == true) {
-                // Re-measure the changed icon inside the already sized keycap.
-                key.forceLayout()
-                key.measure(
-                    MeasureSpec.makeMeasureSpec(key.measuredWidth, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(key.measuredHeight, MeasureSpec.EXACTLY)
-                )
+        P4ViewTiming.spanLazy("view.keyboard.on_measure", { javaClass.simpleName }, { P4ViewTiming.viewId(this) }) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            if (!::keyRows.isInitialized) return
+            val letterKeys = keyRows.asSequence().flatMap { it.children }
+                .filterIsInstance<TextKeyView>()
+                .filter { it.visibility == View.VISIBLE && it.measuredWidth > 0 && it.measuredHeight > 0 &&
+                    it.iconLayer?.isLetterIcon == true }
+                .toList()
+            val shrinkLimit = letterKeys.mapNotNull { it.iconLayer?.shrinkToFitSizePx }.minOrNull()
+            val sharedSize = shrinkLimit?.let { limit ->
+                minOf(limit, letterKeys.mapNotNull { it.iconLayer?.preferredVisibleLetterSizePx }.minOrNull() ?: limit)
+            }
+            for (key in letterKeys) {
+                if (key.iconLayer?.applySharedLetterSize(sharedSize) == true) {
+                    // Re-measure the changed icon inside the already sized keycap.
+                    key.forceLayout()
+                    key.measure(
+                        MeasureSpec.makeMeasureSpec(key.measuredWidth, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(key.measuredHeight, MeasureSpec.EXACTLY)
+                    )
+                }
             }
         }
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        if (changed) cancelStrokeGesture()
-        super.onLayout(changed, left, top, right, bottom)
-        val keys = (if (::keyRows.isInitialized) keyRows else emptyList()).asSequence().flatMap { it.children }.filterIsInstance<KeyView>().toList()
-        val inputView = getService()?.inputView
-        val cornerScale = (inputView?.keyboardCornerScale ?: 1f) *
-            if (layoutVariant.isSplit) 1f - splitGapPercent() else 1f
-        keys.forEach { it.updateCornerScale(cornerScale) }
-        val hints = keys.asSequence().flatMap { it.visibleDirectionalHints() }.toList()
-        val size = if (keys.any { it.hasPatchHintArea }) {
-            hints.map { it.fittingHintSizePx() }.filter { it > 0f }.minOrNull()
-        } else null
-        hints.forEach { it.sharedHintSizePx = size }
-        captureStatisticsLayout()
+        P4ViewTiming.spanLazy("view.keyboard.on_layout", { javaClass.simpleName }, { P4ViewTiming.viewId(this) }) {
+            if (changed) cancelStrokeGesture()
+            super.onLayout(changed, left, top, right, bottom)
+            val keys = (if (::keyRows.isInitialized) keyRows else emptyList()).asSequence().flatMap { it.children }.filterIsInstance<KeyView>().toList()
+            val inputView = getService()?.inputView
+            val cornerScale = (inputView?.keyboardCornerScale ?: 1f) *
+                if (layoutVariant.isSplit) 1f - splitGapPercent() else 1f
+            keys.forEach { it.updateCornerScale(cornerScale) }
+            val hints = keys.asSequence().flatMap { it.visibleDirectionalHints() }.toList()
+            val size = if (keys.any { it.hasPatchHintArea }) {
+                hints.map { it.fittingHintSizePx() }.filter { it > 0f }.minOrNull()
+            } else null
+            hints.forEach { it.sharedHintSizePx = size }
+            captureStatisticsLayout()
+        }
+    }
+
+    override fun draw(canvas: android.graphics.Canvas) {
+        P4ViewTiming.spanLazy("view.keyboard.draw", { javaClass.simpleName }, { P4ViewTiming.viewId(this) }) { super.draw(canvas) }
     }
 
     private fun captureStatisticsLayout() {
@@ -540,6 +550,11 @@ abstract class BaseKeyboard(
     private lateinit var keyRows: List<ConstraintLayout>
     private var keyboardWaterRippleView: KeyboardWaterRippleView? = null
     private val spreadRippleRequest: (KeyView, Float, Float) -> Unit = { key, _, _ -> requestKeyRipple(key) }
+    // 「按键特效 / 落字特效」绘制层。无条件创建：键盘实例由 KeyboardWindow 缓存复用，
+    // reloadLayout() 只在首次创建时跑一次，开关状态改为在触发时实时读偏好（见 refreshEffectPrefs）。
+    private val keyEffectRequest: (KeyView) -> Unit = { key ->
+        if (ThemeManager.prefs.keyEffectEnabled.getValue()) getService()?.inputView?.showKeyEffect(key)
+    }
     private var cachedWaterRippleColor: Int? = null
     // 波纹中心换算用的窗口坐标缓冲区：按键与波纹层各取一次，避免每次点击分配数组。
     private val keyRippleLocation = IntArray(2)
@@ -962,7 +977,7 @@ abstract class BaseKeyboard(
                         // 辅助栏按键与主键盘按键共用同一套水波纹：不挂这个回调时，点九键
                         // 左侧辅助栏（？ ! " 符）完全不出波纹。中心仍由 requestKeyRipple
                         // 按窗口坐标换算，辅助栏整体偏移、纵向均分高度都不影响落点。
-                        bindWaterRipple(keyView)
+                        bindKeyDecorations(keyView)
                     }
                 }
             )
@@ -1625,7 +1640,7 @@ abstract class BaseKeyboard(
     private fun buildSplitRow(row: List<KeyDef>, keyViews: List<KeyView>, keyAreaScale: Float): ConstraintLayout = constraintLayout {
         clipChildren = false
         clipToPadding = false
-        keyViews.forEach(::bindWaterRipple)
+        keyViews.forEach(::bindKeyDecorations)
         if (row.isEmpty()) return@constraintLayout
         val gap = splitGapPercent()
         // 关闭中缝对齐时用的是**绝对**宽度（= 合体状态下的键宽），见 SplitRowWidths.unalignedWidths。
@@ -1843,7 +1858,7 @@ abstract class BaseKeyboard(
     private fun buildRegularRow(row: List<KeyDef>, keyViews: List<KeyView>): ConstraintLayout = constraintLayout Row@{
         clipChildren = false
         clipToPadding = false
-        keyViews.forEach(::bindWaterRipple)
+        keyViews.forEach(::bindKeyDecorations)
         var totalWidth = 0f
         keyViews.forEachIndexed { index, view ->
             add(view, lParams {
@@ -1925,8 +1940,10 @@ abstract class BaseKeyboard(
         )
     }
 
-    private fun bindWaterRipple(key: KeyView) {
+    private fun bindKeyDecorations(key: KeyView) {
         key.onWaterRippleRequest = if (keyboardWaterRippleView != null) spreadRippleRequest else null
+        // 按键特效与落字特效和水波纹互不影响：水波纹开关关掉时打字特效照常工作。
+        key.onKeyEffectRequest = keyEffectRequest
     }
 
     private fun waterRippleRadiusPx(view: View): Float {
@@ -2158,10 +2175,11 @@ abstract class BaseKeyboard(
                 activeDef.effectiveIconSlot,
                 // 语言键在 ASCII 态换另一枚图标（与工具栏语言切换按钮同款逻辑），
                 // 其余图标键没有 ASCII 变体。
-                if (def is LanguageKey) LanguageKey.ICON_SLOT_ASCII else null,
-                if (def is LanguageKey) LanguageKey.ICON_ASCII else null
+                if (activeDef is LanguageKey) LanguageKey.ICON_SLOT_ASCII else null,
+                if (activeDef is LanguageKey) LanguageKey.ICON_ASCII else null
             )
         }.apply {
+            hasExplicitIconSlot = activeDef.iconSlotOverride != null
             statisticsKeyLabel = KeyboardStatisticsLayout.label(def)
             if (statisticsKeyLabel != null) {
                 statisticsKeys[this] = Unit
@@ -2489,8 +2507,7 @@ abstract class BaseKeyboard(
         // 槽位不同就必须重建，否则键面继续显示普通态的主题图标。
         val iconSlotChanged = currentView.themedIconSlot != newDef.effectiveIconSlot ||
             currentView.themedLetterIconSlots != newDef.effectiveLetterIconSlots ||
-            ((currentView is AltTextKeyView || currentView is IconTextKeyView) &&
-                currentView.canWidenIconSlot != (newDef.iconSlotOverride != null))
+            currentView.hasExplicitIconSlot != (newDef.iconSlotOverride != null)
 
         return iconSlotChanged ||
             oldAppearance.variant != newAppearance.variant ||
@@ -2550,7 +2567,7 @@ abstract class BaseKeyboard(
         newView.id = oldView.id
         newView.tag = oldView.tag
         // Preserve water ripple request callback on recreated view
-        bindWaterRipple(newView)
+        bindKeyDecorations(newView)
         parent.removeViewAt(index)
         if (copiedLayoutParams != null) {
             parent.addView(newView, index, copiedLayoutParams)
@@ -3713,7 +3730,7 @@ abstract class BaseKeyboard(
                                 when (keyRef) {
                                     is KeyRef.Fcitx -> {
                                         Timber.v("executeMacro: Tap Fcitx key=%s", keyRef.code)
-                                        sendFcitxKeyTap(keyRef.code, macro, allowVirtualDigit = isStandaloneFcitxTap)
+                                        sendFcitxKeyTap(keyRef.code, macro, standaloneTap = isStandaloneFcitxTap)
                                     }
                                     is KeyRef.Android -> sendAndroidKeyTap(keyRef.code, macro)
                                 }
@@ -4201,6 +4218,7 @@ abstract class BaseKeyboard(
         val keyCode: Int,
         val scanCode: Int,
         val shift: Boolean,
+        val isLetter: Boolean,
         val action: String,
         val states: KeyStates
     )
@@ -4209,13 +4227,13 @@ abstract class BaseKeyboard(
         val isLetter = code.length == 1 && code[0].isLetter()
         val shift = if (isLetter) code[0].isUpperCase().xor(isSimulatedCapsLockOn()) else shouldShiftSymbol(code)
         val keyCode = mapSpecialFcitxToAndroidKey(code) ?: mapFcitxToAndroidKey(code)
-        return MacroFcitxKey(keyCode, mapFcitxToScanCode(code, keyCode), shift,
+        return MacroFcitxKey(keyCode, mapFcitxToScanCode(code, keyCode), shift, isLetter,
             if (isLetter) code.lowercase() else code,
             if (shift) KeyStates(KeyState.Virtual, KeyState.Shift) else KeyStates.Empty)
     }
 
-    private suspend fun sendFcitxKeyTap(code: String, macro: MacroContext, allowVirtualDigit: Boolean = false) {
-        val press = sendFcitxKeyDown(code, macro, allowVirtualDigit = allowVirtualDigit, transientTap = true)
+    private suspend fun sendFcitxKeyTap(code: String, macro: MacroContext, standaloneTap: Boolean = false) {
+        val press = sendFcitxKeyDown(code, macro, standaloneTap = standaloneTap, transientTap = true)
         try {
             // Keep the existing physical down/up interval, including standalone modifiers.
             delay(50L)
@@ -4231,24 +4249,37 @@ abstract class BaseKeyboard(
     private fun sendFcitxKeyDown(
         code: String,
         macro: MacroContext,
-        allowVirtualDigit: Boolean = false,
+        standaloneTap: Boolean = false,
         transientTap: Boolean = false,
     ): MacroInputController.Press {
-        val press = macro.execution.press(KeyRef.Fcitx(code), transientTap)
         val key = resolveMacroKey(code)
         val service = macro.service
         val editor = macro.editor
-        if (service != null && editor != null && key.keyCode >= 0) {
-            // Capture the mode once for both halves; modifiers or focus can change before UP.
-            val virtualDigit = allowVirtualDigit && !key.shift && service.useVirtualNumpadDigitForMacroTap(key.keyCode)
-            fun send(keyCode: Int, scanCode: Int, virtualMacroKey: Boolean = false) {
+        val capsLock = service?.isSimulatedCapsLockOn() == true
+        // Check for held keys before this press registers itself with the controller.
+        val virtualLetter = key.isLetter && (key.shift || capsLock) &&
+            (service == null || (standaloneTap && service.useVirtualLetterForMacroTap(allowCaseLocks = true)))
+        val press = macro.execution.press(KeyRef.Fcitx(code), transientTap)
+        if (virtualLetter) {
+            val states = key.states.states or KeyState.Virtual.state or (if (capsLock) KeyState.CapsLock.state else 0u)
+            val down = KeyAction.FcitxKeyAction(code, key.scanCode, KeyStates(states))
+            val listener = keyActionListener
+            // Macro preprocessing has already applied and consumed the keyboard's one-shot Shift.
+            press.send(
+                down = { listener?.onKeyAction(down, KeyActionListener.Source.Keyboard) },
+                up = { if (macro.execution.isCurrent) listener?.onKeyAction(down.copy(up = true), KeyActionListener.Source.Keyboard) }
+            )
+        } else if (service != null && editor != null && key.keyCode >= 0) {
+            val virtualDigit = standaloneTap && !key.shift && service.useVirtualNumpadDigitForMacroTap(key.keyCode)
+            fun send(keyCode: Int, scanCode: Int, virtualMacroKey: Boolean = false, implicitLetterShift: Boolean = false) {
                 press.send(
-                    down = { service.sendSimulatedKeyEvent(keyCode, scanCode, KeyEvent.ACTION_DOWN, fromMacro = true, virtualMacroKey = virtualMacroKey) },
-                    up = { cancelled -> service.releaseMacroKey(keyCode, scanCode, editor, cancelled, virtualMacroKey) }
+                    down = { service.sendSimulatedKeyEvent(keyCode, scanCode, KeyEvent.ACTION_DOWN, fromMacro = true,
+                        virtualMacroKey = virtualMacroKey, implicitLetterShift = implicitLetterShift) },
+                    up = { cancelled -> service.releaseMacroKey(keyCode, scanCode, editor, cancelled, virtualMacroKey, implicitLetterShift) }
                 )
             }
-            if (key.shift) send(shiftKeyCode, shiftScanCode)
-            send(key.keyCode, key.scanCode, virtualDigit)
+            if (key.shift && !key.isLetter) send(shiftKeyCode, shiftScanCode)
+            send(key.keyCode, key.scanCode, virtualDigit, implicitLetterShift = key.isLetter && key.shift)
         } else {
             press.send(
                 down = { onAction(KeyAction.FcitxKeyAction(key.action, key.scanCode, key.states, up = false)) },
@@ -4268,8 +4299,11 @@ abstract class BaseKeyboard(
             val key = resolveMacroKey(code)
             val service = macro.service
             if (service != null && key.keyCode >= 0) {
-                service.sendSimulatedKeyEvent(key.keyCode, key.scanCode, KeyEvent.ACTION_UP, fromMacro = true)
-                if (key.shift) service.sendSimulatedKeyEvent(shiftKeyCode, shiftScanCode, KeyEvent.ACTION_UP, fromMacro = true)
+                service.sendSimulatedKeyEvent(key.keyCode, key.scanCode, KeyEvent.ACTION_UP, fromMacro = true,
+                    implicitLetterShift = key.isLetter && key.shift)
+                if (key.shift && !key.isLetter) service.sendSimulatedKeyEvent(shiftKeyCode, shiftScanCode, KeyEvent.ACTION_UP, fromMacro = true)
+            } else if (key.isLetter && key.shift) {
+                keyActionListener?.onKeyAction(KeyAction.FcitxKeyAction(code, key.scanCode, key.states, up = true), KeyActionListener.Source.Keyboard)
             } else onAction(KeyAction.FcitxKeyAction(key.action, key.scanCode, key.states, up = true))
         }
     }

@@ -3,7 +3,10 @@
     <string name="stroke_data_licenses">笔画数据来源与许可</string>
     <string name="stroke_data_licenses_summary">查看笔顺资料、轨迹识别代码的来源与许可，以及专利风险提示；不表示已完成法律核查。</string>
     <string name="stroke_gesture_enabled">键盘划动笔画筛选</string>
-    <string name="stroke_gesture_enabled_summary">默认关闭。各布局在中文组合可筛选时，均可从字母或数字键（含九键）划出横、竖、撇、点捺或折；短按和长按仍按原行为，空格、退格等功能键保留原手势。与布局的候选筛选方式独立。</string>
+    <string name="stroke_gesture_sensitivity">划动笔画灵敏度</string>
+    <string name="stroke_gesture_sensitivity_low">低</string>
+    <string name="stroke_gesture_sensitivity_medium">中</string>
+    <string name="stroke_gesture_sensitivity_high">高</string>
     <string name="stroke_filter_horizontal">横</string>
     <string name="stroke_filter_vertical">竖</string>
     <string name="stroke_filter_left_falling">撇</string>

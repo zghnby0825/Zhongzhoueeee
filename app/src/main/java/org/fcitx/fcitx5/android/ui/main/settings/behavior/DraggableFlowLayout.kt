@@ -63,7 +63,7 @@ open class DraggableFlowLayout @JvmOverloads constructor(
     private var lastSwapTime = 0L
     private val SWAP_DEBOUNCE_TIME = 100L
     private val REVERSE_SWAP_BLOCK_TIME = 300L
-    private val dragStartHoldTimeMs = ViewConfiguration.getLongPressTimeout().toLong()
+    var dragStartHoldTimeMs: Long = ViewConfiguration.getLongPressTimeout().toLong()
     private var lastSwapFrom = -1
     private var lastSwapTo = -1
     private var touchSlop = 0
@@ -85,6 +85,13 @@ open class DraggableFlowLayout @JvmOverloads constructor(
 
     fun setInternalReorderSuppressed(suppressed: Boolean) {
         suppressInternalReorder = suppressed
+    }
+
+    fun cancelPendingDrag() {
+        if (!isDraggingInternal) {
+            dragView = null
+            dragPosition = -1
+        }
     }
 
     fun startDragForView(view: View) {

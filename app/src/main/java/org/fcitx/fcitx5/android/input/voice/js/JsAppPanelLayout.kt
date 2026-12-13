@@ -78,7 +78,8 @@ internal class JsAppPanelLayout(context: Context, private val moveBy: (Float, Fl
     override fun performClick(): Boolean { super.performClick(); return true }
 
     private fun interactiveAt(view: View, x: Float, y: Float): Boolean {
-        if (view !== this && (view is EditText || view is Button || view is RecyclerView ||
+        val fixedContainer = view is BoundedScrollView && !view.scrollGesturesEnabled
+        if (view !== this && !fixedContainer && (view is EditText || view is Button || view is RecyclerView ||
                 view is ScrollView || view is HorizontalScrollView || view.isClickable ||
                 (view is TextView && view !is JsAppPanelTitle))) return true
         if (view is ViewGroup) for (index in view.childCount - 1 downTo 0) {

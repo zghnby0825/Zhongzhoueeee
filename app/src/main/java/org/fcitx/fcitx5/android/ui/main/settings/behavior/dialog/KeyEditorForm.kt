@@ -99,7 +99,7 @@ class KeyEditorForm(
             row.tag = section
         }
         listOf(alphabetWeightEdit, layoutSwitchWeightEdit, symbolWeightEdit, macroWeightEdit,
-            simpleWeightEdit, placeholderWeightEdit, stickyModifierWeightEdit).forEach { sectionFor(it, 2) }
+            simpleWeightEdit, placeholderWeightEdit, stickyModifierWeightEdit, iconSlotEdit).forEach { sectionFor(it, 2) }
         listOf(nonMacroSwipeLabelEdit, nonMacroSwipeUpLabelEdit, nonMacroSwipeDownLabelEdit,
             macroLongPressLabelEdit).forEach { sectionFor(it, 1) }
         val children = (0 until fieldsContainer.childCount).map(fieldsContainer::getChildAt)
@@ -188,6 +188,8 @@ class KeyEditorForm(
     private var macroWeightEdit: EditText? = null
 
     private var simpleWeightEdit: EditText? = null
+    private var iconSlotEdit: EditText? = null
+    private val selectedIconSlot: String? get() = iconSlotEdit?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
     private var spaceLabelEdit: EditText? = null
     private var nonMacroSwipeLabelEdit: EditText? = null
     private var nonMacroSwipeUpLabelEdit: EditText? = null
@@ -435,6 +437,7 @@ class KeyEditorForm(
 
         fieldsContainer.removeAllViews()
         splitAfterCheckBox = null
+        iconSlotEdit = uiBuilder.createIconSlotField(fieldsContainer, selectedType, keyData["iconSlot"] as? String ?: "")
         alphabetMainEdit = null
         alphabetAltEdit = null
         alphabetWeightEdit = null
@@ -1974,9 +1977,7 @@ class KeyEditorForm(
                 if (placeholderCustomColor) draft["transparent"] = false
             }
         }
-        // 按键级的主题图标槽位没有单独的输入项，但重建草稿时不能把它丢掉：
-        // 用户只改宽度或动作时，保存后不该连带清掉这个键的主题图标（含嵌套合成态编辑器的入口）。
-        keyData["iconSlot"]?.let { draft["iconSlot"] = it }
+        selectedIconSlot?.let { draft["iconSlot"] = it }
         if (!composeOverrideEditorMode) {
             listOf("column", "columnSpan", "rowSpan").forEach { field ->
                 keyData[field]?.let { draft[field] = it }
@@ -2611,11 +2612,7 @@ class KeyEditorForm(
                 if (placeholderCustomColor) newKey["transparent"] = false
             }
         }
-        // 键级图标槽位在这个表单里没有编辑控件，但必须原样带回：保存路径是整键替换，
-        // 漏掉这一项会把布局里显式指定（或上一轮主题编辑器写入）的 iconSlot 抹掉。
-        // 父键与合成态覆盖各自保存自己的槽位：覆盖编辑器打开的只是覆盖定义，父键槽位不会
-        // 进入子表单，所以这里保留的一定是当前这一层自己的槽位，不需要按模式排除。
-        keyData["iconSlot"]?.let { newKey["iconSlot"] = it }
+        selectedIconSlot?.let { newKey["iconSlot"] = it }
         if (!composeOverrideEditorMode) {
             listOf("column", "columnSpan", "rowSpan").forEach { field ->
                 keyData[field]?.let { newKey[field] = it }

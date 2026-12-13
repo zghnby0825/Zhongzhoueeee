@@ -73,6 +73,86 @@ class InputEventQueueTest {
         assertEquals(listOf(commit("好"), panel("")), queue.receive())
     }
 
+    @Test fun inputBarriersSeparatePresentationAndRetainEveryEditorSideEffect() = runBlocking {
+        val queue = InputEventQueue()
+        val first = FcitxEvent.InputBarrierEvent(1).apply { inputSession = 7 }
+        val second = FcitxEvent.InputBarrierEvent(2).apply { inputSession = 7 }
+        val forwarded = FcitxEvent.KeyEvent(FcitxEvent.KeyEvent.Data(KeySym('x'.code), KeyStates(0u), 'x'.code, false, 0))
+        val deleted = FcitxEvent.DeleteSurroundingEvent(FcitxEvent.DeleteSurroundingEvent.Data(1, 0))
+        val candidates = FcitxEvent.PagedCandidateEvent(FcitxEvent.PagedCandidateEvent.Data.Empty)
+        queue.offer(listOf(panel("n")))
+        queue.offer(listOf(panel("ni"), candidates))
+        queue.offer(listOf(commit("你")))
+        queue.offer(listOf(first))
+        queue.offer(listOf(second))
+        queue.offer(listOf(forwarded, deleted))
+        queue.offer(listOf(panel("h")))
+        queue.offer(listOf(panel("hao")))
+
+        withTimeout(2000) {
+            assertEquals(listOf(panel("ni"), candidates), queue.receive())
+            assertEquals(listOf(commit("你")), queue.receive())
+            assertSame(first, queue.receive().single())
+            assertSame(second, queue.receive().single())
+            assertEquals(listOf(forwarded, deleted), queue.receive())
+            assertEquals(listOf(panel("hao")), queue.receive())
+        }
+        assertEquals(7L, first.inputSession)
+        assertEquals(FcitxEvent.EventType.InputBarrier, first.eventType)
+    }
+
+    @Test fun inputBarrierWaitsForCapacityWithoutBlockingOwnerReadsAndCancellationLeavesNoMarker() = runBlocking {
+        val queue = InputEventQueue(highWatermark = 1)
+        val owner = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val barrier = FcitxEvent.InputBarrierEvent(2)
+        try {
+            queue.offer(listOf(commit("先提交")))
+            val cancelled = launch(start = CoroutineStart.UNDISPATCHED) {
+                queue.awaitCapacity()
+                withContext(owner) { queue.offer(listOf(FcitxEvent.InputBarrierEvent(1))) }
+            }
+            assertFalse(cancelled.isCompleted)
+            cancelled.cancelAndJoin()
+            val admission = launch(start = CoroutineStart.UNDISPATCHED) {
+                queue.awaitCapacity()
+                withContext(owner) { queue.offer(listOf(barrier)) }
+            }
+            assertFalse(admission.isCompleted)
+            withTimeout(2000) {
+                assertEquals("candidate page", withContext(owner) { "candidate page" })
+                assertEquals(listOf(commit("先提交")), queue.receive())
+                admission.join()
+                assertSame(barrier, queue.receive().single())
+            }
+        } finally {
+            owner.close()
+        }
+    }
+
+    @Test fun inputBarriersRemainHardBoundariesWhenOptionalStatisticsOverflow() = runBlocking {
+        val queue = InputEventQueue(statisticsLimit = 1)
+        fun key() = FcitxEvent.StatisticsKeyEvent(InputOperationStatistics(1, "schema", "方案", 1,
+            false, false, 1, 1), 1).apply { inputSession = 7 }
+        val firstKey = key()
+        val lastKey = key()
+        val barrier = FcitxEvent.InputBarrierEvent(3).apply { inputSession = 7 }
+        queue.offer(listOf(firstKey, panel("a")))
+        queue.offer(listOf(key(), panel("b")))
+        queue.offer(listOf(barrier))
+        queue.offer(listOf(lastKey, panel("c")))
+        withTimeout(2000) {
+            val before = queue.receive()
+            val stats = before.first() as FcitxEvent.StatisticsKeysEvent
+            assertEquals(listOf(firstKey), stats.keys)
+            assertEquals(1L, stats.dropped)
+            assertEquals(panel("b"), before.last())
+            assertSame(barrier, queue.receive().single())
+            val after = queue.receive()
+            assertEquals(listOf(lastKey), (after.first() as FcitxEvent.StatisticsKeysEvent).keys)
+            assertEquals(panel("c"), after.last())
+        }
+    }
+
     @Test fun interactiveAdmissionWaitsForTheConsumerWithoutBlockingReads() = runBlocking {
         val queue = InputEventQueue(highWatermark = 1)
         queue.offer(listOf(commit("你")))

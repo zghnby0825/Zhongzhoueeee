@@ -6,6 +6,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -39,6 +40,65 @@ class ProfileArchiveTest {
             zip.putNextEntry(ZipEntry(name)); zip.write(text.toByteArray()); zip.closeEntry()
         } }
         return ByteArrayInputStream(output.toByteArray())
+    }
+
+    @Test fun interruptedExtractionDoesNotPublishOrLeaveArtifacts() {
+        val root = Files.createTempDirectory("rime-import-test").toFile()
+        try {
+            Thread.currentThread().interrupt()
+            try {
+                ProfileArchive.extract(zip("default.yaml" to "new"), File(root, "incoming"))
+                fail("interrupted extraction must not publish the profile")
+            } catch (_: InterruptedException) {
+                assertTrue(root.list()!!.isEmpty())
+            }
+        } finally {
+            Thread.interrupted()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun directoryDataSharesTheFileBudgetAndIsOnlyDiscarded() {
+        val root = Files.createTempDirectory("rime-import-test").toFile()
+        try {
+            val staging = File(root, "incoming")
+            fun archive() = zip("assets/" to "xy", "default.yaml" to "a")
+            assertThrows(IllegalArgumentException::class.java) { ProfileArchive.extract(archive(), staging, 2) }
+            assertTrue(root.list()!!.isEmpty())
+            ProfileArchive.extract(archive(), staging, 3)
+            assertTrue(File(staging, "assets").list()!!.isEmpty())
+            assertEquals("a", File(staging, "default.yaml").readText())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun interruptionDuringDirectoryReadStopsBeforeAnotherRead() {
+        val bytes = ByteArrayOutputStream()
+        val data = "test".toByteArray()
+        val directoryDataStart: Int
+        ZipOutputStream(bytes).use { zip ->
+            zip.putNextEntry(ZipEntry("assets/").apply {
+                method = ZipEntry.STORED
+                size = data.size.toLong()
+                crc = CRC32().apply { update(data) }.value
+            })
+            directoryDataStart = bytes.size()
+            zip.write(data)
+        }
+        val input = object : ByteArrayInputStream(bytes.toByteArray()) {
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                check(!Thread.currentThread().isInterrupted) { "Read again after cancellation" }
+                if (pos != directoryDataStart) return super.read(buffer, offset, length)
+                return super.read(buffer, offset, 1).also { Thread.currentThread().interrupt() }
+            }
+        }
+        val root = Files.createTempDirectory("rime-import-test").toFile()
+        try {
+            assertThrows(InterruptedException::class.java) { ProfileArchive.extract(input, File(root, "incoming")) }
+            assertTrue(root.list()!!.isEmpty())
+        } finally {
+            Thread.interrupted()
+            root.deleteRecursively()
+        }
     }
     @Test fun rejectsTraversalAbsolutePathsAndOversizedProfilesWithoutChangingOldData() {
         val root = Files.createTempDirectory("rime-import-test").toFile()

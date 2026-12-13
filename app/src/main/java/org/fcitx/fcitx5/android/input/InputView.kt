@@ -5,6 +5,8 @@
 
 package org.fcitx.fcitx5.android.input
 
+import org.fcitx.fcitx5.android.utils.P4ViewTiming
+
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
 import android.content.res.Configuration
@@ -30,7 +32,6 @@ import android.graphics.Outline
 import android.graphics.Point
 import android.os.Build
 import android.os.SystemClock
-import android.view.GestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -44,6 +45,7 @@ import android.widget.TextView
 import androidx.annotation.Keep
 import androidx.annotation.RequiresApi
 import androidx.core.view.doOnNextLayout
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updateLayoutParams
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.core.CapabilityFlags
@@ -78,6 +80,8 @@ import org.fcitx.fcitx5.android.input.keyboard.CommonKeyActionListener
 import org.fcitx.fcitx5.android.input.keyboard.BaseKeyboard
 import org.fcitx.fcitx5.android.input.keyboard.KeyView
 import org.fcitx.fcitx5.android.input.keyboard.KeyAction
+import org.fcitx.fcitx5.android.input.keyboard.KeyEffectStyle
+import org.fcitx.fcitx5.android.input.keyboard.KeyEffectView
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardHeightPercentBase.DisplayMetrics
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardHeightPercentBase.RealSize
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardWindow
@@ -87,6 +91,10 @@ import org.fcitx.fcitx5.android.input.picker.emojiPicker
 import org.fcitx.fcitx5.android.input.picker.kaomojiPicker
 import org.fcitx.fcitx5.android.input.picker.symbolPicker
 import org.fcitx.fcitx5.android.input.popup.PopupComponent
+import org.fcitx.fcitx5.android.input.floating.FloatingBounds
+import org.fcitx.fcitx5.android.input.floating.FloatingCorner
+import org.fcitx.fcitx5.android.input.floating.FloatingKeyboardChrome
+import org.fcitx.fcitx5.android.input.floating.FloatingKeyboardGeometry
 import org.fcitx.fcitx5.android.input.font.FontProviders
 import org.fcitx.fcitx5.android.input.preedit.PreeditComponent
 import org.fcitx.fcitx5.android.input.status.StatusAreaWindow
@@ -132,6 +140,7 @@ import splitties.views.dsl.core.view
 import splitties.views.dsl.core.wrapContent
 import splitties.views.backgroundColor
 import splitties.views.imageDrawable
+import kotlin.random.Random
 
 private const val FLOATING_MOVE_HANDLE_AUTO_HIDE_DELAY_MS = 3_000L
 
@@ -141,6 +150,26 @@ class InputView(
     fcitx: FcitxConnection,
     theme: Theme
 ) : BaseInputView(service, fcitx, theme), org.fcitx.fcitx5.android.input.keyboard.StrokeAuxBarHost {
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        P4ViewTiming.spanLazy("view.input.on_measure", { "InputView" }, { P4ViewTiming.viewId(this) }) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        P4ViewTiming.spanLazy("view.input.on_layout", { "InputView" }, { P4ViewTiming.viewId(this) }) {
+            super.onLayout(changed, left, top, right, bottom)
+        }
+    }
+
+    override fun draw(canvas: Canvas) {
+        P4ViewTiming.spanLazy("view.input.draw", { "InputView" }, { P4ViewTiming.viewId(this) }) { super.draw(canvas) }
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        P4ViewTiming.spanLazy("view.input.dispatch_draw", { "InputView" }, { P4ViewTiming.viewId(this) }) { super.dispatchDraw(canvas) }
+    }
 
     private val keyBorder by ThemeManager.prefs.keyBorder
 
@@ -827,235 +856,52 @@ class InputView(
     }
 
     private fun updateHandlePosition() {
-        if (!isFloating) return
-
-        val kX = keyboardView.translationX
-        val kY = keyboardView.translationY
-        // Use layout dimensions if available, otherwise estimate
-        val kWidth = if (keyboardView.width > 0) keyboardView.width else resolveFloatingWidth()
-        val kHeight = if (keyboardView.height > 0) keyboardView.height else {
-            // Default components height estimate
-            resolveFloatingHeight() +
-                KawaiiBarComponent.resolveHeightPx(context) + keyboardBottomPaddingPx
-        }
-        // Visual dimensions
-        val handleThickness = dp(6)
-        val handleLength = dp(48)
-        // Total view size including touch padding (24dp total padding, 12dp each side)
-        val touchPadding = dp(12)
-        val viewThickness = handleThickness + touchPadding * 2
-        val viewLength = handleLength + touchPadding * 2
-
-        // Right handle (centered vertically on right edge)
-        floatingRightHandle.translationX = kX + kWidth - viewThickness / 2
-        floatingRightHandle.translationY = kY + (kHeight - viewLength) / 2
-        // Update drawable with insets so the visible part is small but touch area is large
-        val rightDrawable = createHandleDrawable()
-        floatingRightHandle.background = android.graphics.drawable.InsetDrawable(
-            rightDrawable,
-            touchPadding, // left
-            touchPadding, // top
-            touchPadding, // right
-            touchPadding  // bottom
+        if (!isEffectiveFloating) return
+        floatingChrome?.frame?.positionTo(
+            keyboardView.translationX.toInt(), keyboardView.translationY.toInt(),
+            keyboardView.translationX.toInt() + keyboardView.width,
+            keyboardView.translationY.toInt() + keyboardView.height,
+            cardTopCornerRadiusPx, floatingCornerRadiusPx * keyboardCornerScale,
         )
-        floatingRightHandle.updateLayoutParams {
-            width = viewThickness
-            height = viewLength
-        }
-        // Bottom handle (centered horizontally on bottom edge)
-        floatingBottomHandle.translationX = kX + (kWidth - viewLength) / 2
-        floatingBottomHandle.translationY = kY + kHeight - viewThickness / 2
+    }
 
-        val bottomDrawable = createHandleDrawable()
-        floatingBottomHandle.background = android.graphics.drawable.InsetDrawable(
-            bottomDrawable,
-            touchPadding, // left
-            touchPadding, // top
-            touchPadding, // right
-            touchPadding  // bottom
+    private fun updateFloatingArea() {
+        val w = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val h = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        floatingArea.set(0, 0, w, h)
+        val insets = rootWindowInsets ?: return
+        val safe = WindowInsetsCompat.toWindowInsetsCompat(insets).getInsets(
+            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
         )
-        floatingBottomHandle.updateLayoutParams {
-            width = viewLength
-            height = viewThickness
-        }
-
-        // Move handle: centered horizontally; above the keyboard by default, but flipped
-        // below it when there is no room on top (otherwise the handle ends up off-screen
-        // and the keyboard can no longer be dragged). See FloatingMoveHandlePlacement.
-        val moveHandleSize = dp(24)
-        val moveGapAbove = dp(8)
-        // 下方留更大间距，避开底部缩放手柄向键盘外延伸的触摸区（约 15dp）。
-        val moveGapBelow = dp(20)
-        val containerHeight =
-            if (height > 0) height.toFloat() else resources.displayMetrics.heightPixels.toFloat()
-        floatingMoveHandleAbove = FloatingMoveHandlePlacement.placement(
-            keyboardTop = kY,
-            keyboardHeight = kHeight.toFloat(),
-            containerHeight = containerHeight,
-            needAbove = (moveHandleSize + moveGapAbove).toFloat(),
-            needBelow = (moveHandleSize + moveGapBelow).toFloat(),
-            currentlyAbove = floatingMoveHandleAbove
-        ) == FloatingMoveHandlePlacement.ABOVE
-        adjustableHandle.translationX = kX + (kWidth - moveHandleSize) / 2
-        adjustableHandle.translationY = if (floatingMoveHandleAbove != false) {
-            kY - moveHandleSize - moveGapAbove
-        } else {
-            kY + kHeight + moveGapBelow
-        }
-
-        val moveBgDrawable = createHandleDrawable(moveHandleSize / 2f)
-        val moveIconDrawable = ContextCompat.getDrawable(context, R.drawable.ic_move_handle_cross)?.mutate()
-        val finalDrawable = if (moveIconDrawable != null) {
-            moveIconDrawable.setTint(theme.keyTextColor)
-            val inset = dp(4)
-            val ld = LayerDrawable(arrayOf(moveBgDrawable, moveIconDrawable))
-            ld.setLayerInset(1, inset, inset, inset, inset)
-            ld
-        } else {
-            moveBgDrawable
-        }
-        adjustableHandle.background = finalDrawable
-        adjustableHandle.updateLayoutParams {
-            width = moveHandleSize
-            height = moveHandleSize
-        }
+        // Insets are relative to the root; InputView can already be below the status bar.
+        getLocationInWindow(floatingInputLocation)
+        rootView.getLocationInWindow(floatingRootLocation)
+        val offsetX = floatingInputLocation[0] - floatingRootLocation[0]
+        val offsetY = floatingInputLocation[1] - floatingRootLocation[1]
+        val left = (safe.left - offsetX).coerceIn(0, (w - 1).coerceAtLeast(0))
+        val top = (safe.top - offsetY).coerceIn(0, (h - 1).coerceAtLeast(0))
+        floatingArea.set(
+            left, top,
+            (rootView.width - safe.right - offsetX).coerceIn(left + 1, w.coerceAtLeast(left + 1)),
+            (rootView.height - safe.bottom - offsetY).coerceIn(top + 1, h.coerceAtLeast(top + 1)),
+        )
     }
 
-    private fun createFloatingResizeHandleGestureDetector() =
-        GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: MotionEvent): Boolean = true
-
-            override fun onDoubleTap(e: MotionEvent): Boolean {
-                showFloatingMoveHandle()
-                return true
-            }
-        })
-
-    private val floatingRightHandleGestureDetector by lazy(LazyThreadSafetyMode.NONE) {
-        createFloatingResizeHandleGestureDetector()
-    }
-
-    private val floatingBottomHandleGestureDetector by lazy(LazyThreadSafetyMode.NONE) {
-        createFloatingResizeHandleGestureDetector()
-    }
+    private val floatingExtraHeightPx: Int
+        get() = KawaiiBarComponent.resolveHeightPx(context) + keyboardBottomPaddingPx +
+            dp(FloatingKeyboardChrome.FOOTER_HEIGHT_DP)
 
     private fun clampFloatingPosition() {
         if (!isEffectiveFloating) return
-        val containerWidth = if (width > 0) width else resources.displayMetrics.widthPixels
-        val containerHeight = if (height > 0) height else resources.displayMetrics.heightPixels
-        val keyboardWidth = if (keyboardView.width > 0) keyboardView.width else resolveFloatingWidth()
-        val keyboardHeight = if (keyboardView.height > 0) {
-            keyboardView.height
-        } else {
-            resolveFloatingHeight() +
-                KawaiiBarComponent.resolveHeightPx(context) + keyboardBottomPaddingPx
-        }
-
-        val maxX = (containerWidth - keyboardWidth).coerceAtLeast(0)
-        val maxY = (containerHeight - keyboardHeight).coerceAtLeast(0)
-        val clampedX = keyboardView.translationX.coerceIn(0f, maxX.toFloat())
-        val clampedY = keyboardView.translationY.coerceIn(0f, maxY.toFloat())
-
-        if (clampedX != keyboardView.translationX || clampedY != keyboardView.translationY) {
-            keyboardView.translationX = clampedX
-            keyboardView.translationY = clampedY
-        }
+        updateFloatingArea()
+        val w = keyboardView.width.takeIf { it > 0 } ?: resolveFloatingWidth()
+        val h = keyboardView.height.takeIf { it > 0 } ?: resolveFloatingHeight() + floatingExtraHeightPx
+        keyboardView.translationX = keyboardView.translationX.coerceIn(
+            floatingArea.left.toFloat(), maxOf(floatingArea.left, floatingArea.right - w).toFloat())
+        keyboardView.translationY = keyboardView.translationY.coerceIn(
+            floatingArea.top.toFloat(), maxOf(floatingArea.top, floatingArea.bottom - h).toFloat())
         preedit.ui.root.translationX = keyboardView.translationX
         preedit.ui.root.translationY = keyboardView.translationY
-    }
-
-    private val floatingRightHandle = view(::View) {
-        // background set in updateHandlePosition
-        visibility = GONE
-        // No initial translation needed, controlled by updateHandlePosition
-        setOnTouchListener { v, event ->
-            floatingRightHandleGestureDetector.onTouchEvent(event)
-            if (!isFloating) return@setOnTouchListener false
-            // Expand touch area check if needed, but since we're using padding,
-            // the view itself is larger.
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    // 新手势开始前先把上一次手势可能残留的待提交尺寸落地并清空，
-                    // 避免把上一轮的尺寸带到这一次（或反过来丢掉上一次最后一次调整）。
-                    flushPendingSizeCommit()
-                    floatingResizeStartWidth = resolveFloatingWidth()
-                    lastResizeTouchX = event.rawX
-                    v.parent?.requestDisallowInterceptTouchEvent(true)
-                    v.isPressed = true
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val delta = (event.rawX - lastResizeTouchX).toInt()
-                    floatingWidthPx =
-                        (floatingResizeStartWidth + delta).coerceIn(minFloatingWidthPx, maxFloatingWidthPx)
-                    // 只记录待提交尺寸（尺寸字段即最后一次的值），合并到每帧最多提交一次；
-                    // clamp 规则与提交内容与原来逐次调用 applyFloatingWidth() 完全一致。
-                    pendingFloatingWidthCommit = true
-                    schedulePendingSizeCommit()
-                    // Handle position update is called in applyFloatingWidth
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.parent?.requestDisallowInterceptTouchEvent(false)
-                    v.isPressed = false
-                    // 手势结束：最后一次调整必须立刻落地，不能等下一帧回调
-                    flushPendingSizeCommit()
-                    persistFloatingWidth()
-                    // Also save position as resizing might have moved handlers
-                    saveFloatingPosition(
-                        keyboardView.translationX.toInt(),
-                        keyboardView.translationY.toInt()
-                    )
-                    true
-                }
-                else -> false
-            }
-        }
-    }
-
-    private val floatingBottomHandle = view(::View) {
-        // background set in updateHandlePosition
-        visibility = GONE
-        // No initial translation needed
-        setOnTouchListener { v, event ->
-            floatingBottomHandleGestureDetector.onTouchEvent(event)
-            if (!isEffectiveFloating) return@setOnTouchListener false
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    // 与宽度手柄同理：先落地上一次手势的残留待提交值
-                    flushPendingSizeCommit()
-                    floatingResizeStartHeight = resolveFloatingHeight()
-                    lastResizeTouchY = event.rawY
-                    v.parent?.requestDisallowInterceptTouchEvent(true)
-                    v.isPressed = true
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val delta = (event.rawY - lastResizeTouchY).toInt()
-                    floatingHeightPx =
-                        (floatingResizeStartHeight + delta).coerceIn(minFloatingHeightPx, maxFloatingHeightPx)
-                    // 合并到每帧最多一次；提交时才读 floatingHeightPx，所以同帧多次 MOVE 只留最后一次
-                    pendingFloatingHeightCommit = true
-                    schedulePendingSizeCommit()
-                    // Handle position update is called in applyFloatingHeight
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.parent?.requestDisallowInterceptTouchEvent(false)
-                    v.isPressed = false
-                    // 手势结束：立即同步 flush，保证最后一次高度调整落地
-                    flushPendingSizeCommit()
-                    persistFloatingHeight()
-                    // Also save position as resizing might have moved handlers
-                    saveFloatingPosition(
-                        keyboardView.translationX.toInt(),
-                        keyboardView.translationY.toInt()
-                    )
-                    true
-                }
-                else -> false
-            }
-        }
     }
 
     private val adjustableHandle = view(::View) {
@@ -1101,47 +947,7 @@ class InputView(
                     }
                     else -> false
                 }
-            } else if (isFloating) {
-                // Handle floating move functionality
-                v.parent?.requestDisallowInterceptTouchEvent(true)
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        lastTouchX = event.rawX
-                        lastTouchY = event.rawY
-                        v.isPressed = true
-                        true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dx = event.rawX - lastTouchX
-                        val dy = event.rawY - lastTouchY
-                        keyboardView.translationX += dx
-                        keyboardView.translationY += dy
-                        clampFloatingPosition()
-                        refreshKeyboardBounds()
-
-                        preedit.ui.root.translationX = keyboardView.translationX
-                        preedit.ui.root.translationY = keyboardView.translationY
-
-                        updateHandlePosition()
-
-                        lastTouchX = event.rawX
-                        lastTouchY = event.rawY
-                        true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        v.parent?.requestDisallowInterceptTouchEvent(false)
-                        v.isPressed = false
-                        refreshKeyboardBounds()
-                        saveFloatingPosition(
-                            keyboardView.translationX.toInt(),
-                            keyboardView.translationY.toInt()
-                        )
-                        true
-                    }
-                    else -> false
-                }
             } else {
-                // Neither in adjusting mode nor floating mode, return false
                 false
             }
         }
@@ -1638,6 +1444,9 @@ class InputView(
     private val kawaiiBar = KawaiiBarComponent()
     private val horizontalCandidate = HorizontalCandidateComponent()
     private val keyboardWindow = KeyboardWindow()
+    private val keyEffects = KeyEffectView(context)
+    private val effectKeyLocation = IntArray(2)
+    private val effectLayerLocation = IntArray(2)
     private val symbolPicker = symbolPicker()
     private val emojiPicker = emojiPicker()
     private val kaomojiPicker = kaomojiPicker()
@@ -1718,8 +1527,6 @@ class InputView(
         private set
 
     private var oneHandOnRight = true
-    private var lastTouchX = 0f
-    private var lastTouchY = 0f
 
     private var oneHandResizeStartWidth = 0
     private var lastOneHandTouchX = 0f
@@ -2055,20 +1862,192 @@ class InputView(
         }
     }
     
-    private var floatingResizeStartWidth = 0
-    private var floatingResizeStartHeight = 0
-    private var lastResizeTouchX = 0f
-    private var lastResizeTouchY = 0f
-    /**
-     * 浮动移动把手当前在键盘上方(true)/下方(false)，null 表示尚未摆放。
-     * 由 [updateHandlePosition] 按 [FloatingMoveHandlePlacement] 更新，带迟滞，
-     * 避免键盘在临界高度附近拖动时把手来回横跳。
-     */
-    private var floatingMoveHandleAbove: Boolean? = null
+    private var floatingChrome: FloatingKeyboardChrome? = null
+    private val floatingArea = FloatingBounds()
+    private val floatingGestureStart = FloatingBounds()
+    private val pendingFloatingBounds = FloatingBounds()
+    private val floatingInputLocation = IntArray(2)
+    private val floatingRootLocation = IntArray(2)
+    private var floatingGestureActive = false
+    private var floatingGestureIsResize = false
+    private var floatingGestureRawX = 0f
+    private var floatingGestureRawY = 0f
+    private var floatingGestureExtraHeight = 0
+    private var navBarBottomInset = 0
+    private var floatingWindowFitScheduled = false
+    private val floatingWindowFitRunnable = Runnable {
+        floatingWindowFitScheduled = false
+        if (isEffectiveFloating && isAttachedToWindow) fitFloatingKeyboardToWindow()
+    }
+
+    private fun ensureFloatingChrome(): FloatingKeyboardChrome {
+        floatingChrome?.let { return it }
+        return FloatingKeyboardChrome(
+            context, theme,
+            object : FloatingKeyboardChrome.Listener {
+                override fun onStart(corner: FloatingCorner?, rawX: Float, rawY: Float) {
+                    if (!isEffectiveFloating) return
+                    flushPendingSizeCommit()
+                    finishFloatingGesture()
+                    popup.dismissAll()
+                    updateFloatingArea()
+                    floatingGestureActive = true
+                    floatingChrome?.setControlsVisible(true)
+                    floatingGestureIsResize = corner != null
+                    floatingGestureRawX = rawX
+                    floatingGestureRawY = rawY
+                    floatingGestureExtraHeight = floatingExtraHeightPx
+                    val x = keyboardView.translationX.toInt()
+                    val y = keyboardView.translationY.toInt()
+                    floatingGestureStart.set(x, y, x + keyboardView.width, y + keyboardView.height)
+                    removeCallbacks(floatingMoveHandleAutoHideRunnable)
+                    requestFloatingTouchableRegionUpdate()
+                }
+
+                override fun onMove(corner: FloatingCorner?, rawX: Float, rawY: Float) {
+                    if (!isEffectiveFloating || !floatingGestureActive) return
+                    val dx = (rawX - floatingGestureRawX).toInt()
+                    val dy = (rawY - floatingGestureRawY).toInt()
+                    if (corner == null) {
+                        FloatingKeyboardGeometry.clamp(floatingArea, floatingGestureStart.width,
+                            floatingGestureStart.height, floatingGestureStart.left + dx,
+                            floatingGestureStart.top + dy, pendingFloatingBounds)
+                    } else {
+                        FloatingKeyboardGeometry.resize(floatingArea, floatingGestureStart, corner, dx, dy,
+                            minFloatingWidthPx, minFloatingHeightPx + floatingGestureExtraHeight,
+                            pendingFloatingBounds)
+                    }
+                    pendingFloatingGeometryCommit = true
+                    schedulePendingSizeCommit()
+                }
+
+                override fun onEnd(cancelled: Boolean) {
+                    finishFloatingGesture()
+                    scheduleFloatingMoveHandleAutoHide()
+                    requestFloatingTouchableRegionUpdate()
+                }
+            },
+            onDock = { if (isEffectiveFloating) toggleFloatingMode() },
+            onReset = { resetFloatingSize() },
+            onReveal = { showFloatingMoveHandle() },
+            onTouchableRegionChanged = { requestFloatingTouchableRegionUpdate() },
+        ).also { chrome ->
+            floatingChrome = chrome
+            chrome.footer.id = View.generateViewId()
+            (keyboardView as ConstraintLayout).addView(chrome.footer, LayoutParams(0, dp(FloatingKeyboardChrome.FOOTER_HEIGHT_DP)).apply {
+                startToStart = LayoutParams.PARENT_ID
+                endToEnd = LayoutParams.PARENT_ID
+                bottomToBottom = LayoutParams.PARENT_ID
+            })
+            addView(chrome.frame, LayoutParams(0, 0).apply {
+                startToStart = LayoutParams.PARENT_ID
+                endToEnd = LayoutParams.PARENT_ID
+                topToTop = LayoutParams.PARENT_ID
+                bottomToBottom = LayoutParams.PARENT_ID
+            })
+            // Long-press keyboards and previews stay above the resize overlay.
+            popup.root.bringToFront()
+        }
+    }
+
+    private fun finishFloatingGesture() {
+        if (!floatingGestureActive) return
+        flushPendingSizeCommit()
+        if (floatingGestureIsResize) {
+            persistFloatingWidth()
+            persistFloatingHeight()
+        }
+        saveFloatingPosition(keyboardView.translationX.toInt(), keyboardView.translationY.toInt())
+        floatingGestureActive = false
+        floatingGestureIsResize = false
+    }
+
+    internal fun onFloatingWindowHidden() {
+        if (!isEffectiveFloating) return
+        finishFloatingGesture()
+        removeCallbacks(floatingMoveHandleAutoHideRunnable)
+        removeCallbacks(floatingWindowFitRunnable)
+        floatingWindowFitScheduled = false
+        floatingChrome?.stop()
+    }
+
+    internal fun onFloatingWindowShown() {
+        if (!isEffectiveFloating) return
+        showFloatingMoveHandle()
+        scheduleFloatingWindowFit()
+    }
+
+    private fun scheduleFloatingWindowFit() {
+        if (!isEffectiveFloating || floatingWindowFitScheduled) return
+        floatingWindowFitScheduled = true
+        postOnAnimation(floatingWindowFitRunnable)
+    }
+
+    private fun requestFloatingTouchableRegionUpdate() {
+        // Insets are computed during traversal. Schedule a draw without invalidating the
+        // keyboard's layout, including when an attached, pooled preview changes visibility.
+        if (isEffectiveFloating && isAttachedToWindow) {
+            postInvalidateOnAnimation()
+        }
+    }
+
+    private fun updateFloatingChromeLayout() {
+        val chrome = if (isEffectiveFloating) ensureFloatingChrome() else floatingChrome
+        chrome?.footer?.visibility = if (isEffectiveFloating) VISIBLE else GONE
+        chrome?.frame?.visibility = if (isEffectiveFloating) VISIBLE else GONE
+        popup.onTouchableRegionChanged = if (isEffectiveFloating) {
+            { requestFloatingTouchableRegionUpdate() }
+        } else null
+        bottomPaddingSpace.updateLayoutParams<LayoutParams> {
+            bottomToBottom = if (isEffectiveFloating) unset else LayoutParams.PARENT_ID
+            bottomToTop = if (isEffectiveFloating) chrome!!.footer.id else unset
+            bottomMargin = if (isEffectiveFloating) 0 else navBarBottomInset
+        }
+        if (!isEffectiveFloating) {
+            floatingGestureActive = false
+            floatingGestureIsResize = false
+            chrome?.stop()
+            removeCallbacks(floatingWindowFitRunnable)
+            floatingWindowFitScheduled = false
+        }
+    }
+
+    private fun fitFloatingKeyboardToWindow() {
+        finishFloatingGesture()
+        updateFloatingArea()
+        val w = resolveFloatingWidth().coerceAtMost(floatingArea.width.coerceAtLeast(1))
+        val h = resolveFloatingHeight().coerceAtMost((floatingArea.height - floatingExtraHeightPx).coerceAtLeast(1))
+        floatingWidthPx = w
+        floatingHeightPx = h
+        FloatingKeyboardGeometry.clamp(floatingArea, w, h + floatingExtraHeightPx,
+            keyboardView.translationX.toInt(), keyboardView.translationY.toInt(), pendingFloatingBounds)
+        applyFloatingGeometry(w, h, pendingFloatingBounds.left, pendingFloatingBounds.top)
+        updateHandlePosition()
+    }
+
+    private fun resetFloatingSize() {
+        if (!isEffectiveFloating) return
+        flushPendingSizeCommit()
+        floatingGestureActive = false
+        floatingGestureIsResize = false
+        invalidateSizeCachesIfConfigurationChanged()
+        updateFloatingArea()
+        floatingWidthPx = defaultFloatingWidthPx
+            .coerceIn(minFloatingWidthPx, maxFloatingWidthPx)
+        floatingHeightPx = keyboardHeightPx.coerceIn(minFloatingHeightPx, maxFloatingHeightPx)
+        fitFloatingKeyboardToWindow()
+        persistFloatingWidth()
+        persistFloatingHeight()
+        saveFloatingPosition(keyboardView.translationX.toInt(), keyboardView.translationY.toInt())
+        showFloatingMoveHandle()
+    }
 
     private val floatingMoveHandleAutoHideRunnable = Runnable {
         if (autoHideFloatingMoveHandlePref && isEffectiveFloating && !isAdjustingMode) {
-            setFloatingMoveHandleVisibility(GONE)
+            if (!floatingGestureActive) {
+                floatingChrome?.setControlsVisible(false)
+                floatingChrome?.frame?.hide()
+            }
         }
     }
 
@@ -2079,8 +2058,7 @@ class InputView(
     // 并预约一帧回调，由 commitPendingSize() 每帧最多真正提交一次——同一帧内多次 MOVE 天然
     // 只保留最后一次的值（提交时才去读尺寸字段）。
     // 未开始缩放时不会 post 任何回调，常态下没有额外开销。
-    private var pendingFloatingWidthCommit = false
-    private var pendingFloatingHeightCommit = false
+    private var pendingFloatingGeometryCommit = false
     private var pendingOneHandWidthCommit = false
     private var sizeCommitScheduled = false
     private val sizeCommitRunnable = Runnable {
@@ -2098,15 +2076,20 @@ class InputView(
     }
 
     private fun commitPendingSize() {
-        val commitFloatingWidth = pendingFloatingWidthCommit
-        val commitFloatingHeight = pendingFloatingHeightCommit
+        val commitFloatingGeometry = pendingFloatingGeometryCommit
         val commitOneHandWidth = pendingOneHandWidthCommit
         // 先清标志再提交：提交过程会 requestLayout/触发模式相关逻辑，避免重入时重复提交
-        pendingFloatingWidthCommit = false
-        pendingFloatingHeightCommit = false
+        pendingFloatingGeometryCommit = false
         pendingOneHandWidthCommit = false
-        if (commitFloatingWidth) applyFloatingWidth()
-        if (commitFloatingHeight) applyFloatingHeight()
+        if (commitFloatingGeometry && isEffectiveFloating) {
+            val height = (pendingFloatingBounds.height - floatingGestureExtraHeight).coerceAtLeast(1)
+            if (floatingGestureIsResize) {
+                floatingWidthPx = pendingFloatingBounds.width
+                floatingHeightPx = height
+            }
+            applyFloatingGeometry(pendingFloatingBounds.width, height,
+                pendingFloatingBounds.left, pendingFloatingBounds.top)
+        }
         if (commitOneHandWidth) applyOneHandWidth()
     }
 
@@ -2118,7 +2101,7 @@ class InputView(
      * 要么直接丢失。无挂起时是纯粹的几次布尔判断，没有额外布局开销。
      */
     private fun flushPendingSizeCommit() {
-        if (!pendingFloatingWidthCommit && !pendingFloatingHeightCommit && !pendingOneHandWidthCommit) {
+        if (!pendingFloatingGeometryCommit && !pendingOneHandWidthCommit) {
             return
         }
         removeCallbacks(sizeCommitRunnable)
@@ -2136,22 +2119,29 @@ class InputView(
     private fun cancelPendingSizeCommit() {
         removeCallbacks(sizeCommitRunnable)
         sizeCommitScheduled = false
-        pendingFloatingWidthCommit = false
-        pendingFloatingHeightCommit = false
+        pendingFloatingGeometryCommit = false
         pendingOneHandWidthCommit = false
     }
 
     private val minFloatingWidthPx: Int
-        get() = dp(180).coerceAtMost(resources.displayMetrics.widthPixels)
+        get() = dp(180).coerceAtMost(maxFloatingWidthPx)
+
+    // A floating card keeps a compact default in landscape. Use the same width
+    // for first entry and reset; saved dimensions still belong to each orientation.
+    private val defaultFloatingWidthPx: Int
+        get() = resources.displayMetrics.let { (minOf(it.widthPixels, it.heightPixels) * 0.8f).toInt() }
 
     private val maxFloatingWidthPx: Int
-        get() = resources.displayMetrics.widthPixels.coerceAtLeast(minFloatingWidthPx)
+        get() = (if (isEffectiveFloating && floatingArea.width > 0) floatingArea.width
+            else resources.displayMetrics.widthPixels).coerceAtLeast(1)
 
     private val minFloatingHeightPx: Int
-        get() = dp(100).coerceAtMost(resources.displayMetrics.heightPixels)
+        get() = dp(100).coerceAtMost(maxFloatingHeightPx)
 
     private val maxFloatingHeightPx: Int
-        get() = (resources.displayMetrics.heightPixels - dp(80)).coerceAtLeast(minFloatingHeightPx)
+        get() = (if (isEffectiveFloating && floatingArea.height > 0)
+            floatingArea.height - floatingExtraHeightPx
+        else resources.displayMetrics.heightPixels - dp(80)).coerceAtLeast(1)
 
     private val minOneHandWidthPx: Int
         get() = dp(180).coerceAtMost(resources.displayMetrics.widthPixels)
@@ -2200,7 +2190,7 @@ class InputView(
                 legacyRatio > 0f ->
                     (resources.displayMetrics.widthPixels * legacyRatio).toInt()
                 legacyPx > 0 -> legacyPx
-                else -> (resources.displayMetrics.widthPixels * 0.8f).toInt()
+                else -> defaultFloatingWidthPx
             }
             if (floatingWidthRatioPref <= 0f && (legacyRatio > 0f || legacyPx > 0)) {
                 persistFloatingWidth()
@@ -2249,27 +2239,25 @@ class InputView(
         }
     }
 
-    private fun applyFloatingWidth() {
-        keyboardView.updateLayoutParams<ConstraintLayout.LayoutParams> {
-            width = resolveFloatingWidth()
+    /** One atomic geometry commit per frame; no toolbar refresh or keyboard reconstruction. */
+    private fun applyFloatingGeometry(width: Int, height: Int, x: Int, y: Int) {
+        if (!isEffectiveFloating) return
+        var resized = false
+        if (keyboardView.layoutParams.width != width) {
+            keyboardView.updateLayoutParams<LayoutParams> { this.width = width }
+            resized = true
         }
-        refreshKeyboardBounds()
-        keyboardView.invalidateOutline()
-        // Force layout pass to update positions
-        requestLayout()
-
-        // Sync handles position
-        updateHandlePosition()
-    }
-
-    private fun applyFloatingHeight() {
-        updateKeyboardSize()
-        refreshKeyboardBounds()
-        keyboardView.invalidateOutline()
-        // Force layout pass to update positions
-        requestLayout()
-
-        // Sync handles position (updateKeyboardSize already calls it, but no harm to ensure)
+        if (windowManager.view.layoutParams.height != height) {
+            windowManager.view.updateLayoutParams { this.height = height }
+            resized = true
+        }
+        keyboardView.translationX = x.toFloat()
+        keyboardView.translationY = y.toFloat()
+        preedit.ui.root.translationX = x.toFloat()
+        preedit.ui.root.translationY = y.toFloat()
+        if (resized) keyboardView.invalidateOutline()
+        // Blur regions are local to the card; key hit bounds refresh on the next touch.
+        // Size changes use the existing layout listeners to invalidate blur geometry.
         updateHandlePosition()
     }
 
@@ -2277,63 +2265,46 @@ class InputView(
         val autoHideEnabled = autoHideFloatingMoveHandlePref
         val autoHideChanged = autoHideEnabled != lastAutoHideFloatingMoveHandlePref
         lastAutoHideFloatingMoveHandlePref = autoHideEnabled
+        adjustableHandle.visibility = if (isAdjustingMode) VISIBLE else GONE
         if (isEffectiveFloating) {
-            floatingRightHandle.visibility = VISIBLE
-            floatingBottomHandle.visibility = VISIBLE
-            if (!autoHideEnabled) {
-                removeCallbacks(floatingMoveHandleAutoHideRunnable)
-                setFloatingMoveHandleVisibility(VISIBLE)
-            } else if (!floatingHandlesWereEffective || autoHideChanged) {
+            val chrome = ensureFloatingChrome()
+            chrome.frame.visibility = VISIBLE
+            if (!autoHideEnabled || !floatingHandlesWereEffective || autoHideChanged) {
                 showFloatingMoveHandle()
             }
             floatingHandlesWereEffective = true
-            return
+        } else {
+            removeCallbacks(floatingMoveHandleAutoHideRunnable)
+            floatingChrome?.stop()
+            floatingHandlesWereEffective = false
         }
-        removeCallbacks(floatingMoveHandleAutoHideRunnable)
-        floatingRightHandle.visibility = GONE
-        floatingBottomHandle.visibility = GONE
-        // In adjusting mode, floatingMoveHandle is used as bottom padding adjuster
-        setFloatingMoveHandleVisibility(if (isAdjustingMode) VISIBLE else GONE)
-        floatingHandlesWereEffective = false
     }
 
     private fun showFloatingMoveHandle() {
-        if (!autoHideFloatingMoveHandlePref || !isEffectiveFloating) return
-        setFloatingMoveHandleVisibility(VISIBLE)
+        if (!isEffectiveFloating) return
+        val chrome = ensureFloatingChrome()
+        chrome.setControlsVisible(true)
+        chrome.frame.showBriefly()
         scheduleFloatingMoveHandleAutoHide()
     }
 
     private fun scheduleFloatingMoveHandleAutoHide() {
         removeCallbacks(floatingMoveHandleAutoHideRunnable)
-        if (
-            isAttachedToWindow && autoHideFloatingMoveHandlePref &&
-            isEffectiveFloating && adjustableHandle.visibility == VISIBLE
-        ) {
+        if (isAttachedToWindow && autoHideFloatingMoveHandlePref && isEffectiveFloating &&
+            !floatingGestureActive && floatingChrome?.controlsVisible == true) {
             postDelayed(floatingMoveHandleAutoHideRunnable, FLOATING_MOVE_HANDLE_AUTO_HIDE_DELAY_MS)
-        }
-    }
-
-    private fun setFloatingMoveHandleVisibility(visibility: Int) {
-        if (adjustableHandle.visibility == visibility) return
-        adjustableHandle.visibility = visibility
-        requestLayout()
-        if (isAttachedToWindow) {
-            service.updateFullscreenMode()
-            service.window.window?.decorView?.requestLayout()
         }
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) FcitxDaemon.onKeyboardTouchStarted()
-        if (autoHideFloatingMoveHandlePref != lastAutoHideFloatingMoveHandlePref) {
-            updateFloatingHandlesVisibility()
-        }
-        if (autoHideFloatingMoveHandlePref && isEffectiveFloating && adjustableHandle.visibility == VISIBLE) {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
-                    removeCallbacks(floatingMoveHandleAutoHideRunnable)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    scheduleFloatingMoveHandleAutoHide()
+        if (isEffectiveFloating) {
+            if (autoHideFloatingMoveHandlePref != lastAutoHideFloatingMoveHandlePref) updateFloatingHandlesVisibility()
+            if (autoHideFloatingMoveHandlePref && floatingChrome?.controlsVisible == true) {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> removeCallbacks(floatingMoveHandleAutoHideRunnable)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> scheduleFloatingMoveHandleAutoHide()
+                }
             }
         }
         return super.dispatchTouchEvent(event)
@@ -2439,7 +2410,7 @@ class InputView(
         adjustingTopEdgeHint.translationX = contentLeft + (contentWidth - topHandleTouchAreaWidth) / 2f
         adjustingTopEdgeHint.translationY = keyboardView.top.toFloat()
 
-        // Position floatingMoveHandle (which also serves as bottom padding adjuster in adjusting mode) above keyboard
+        // The docked adjustment cross controls bottom padding.
         if (isAdjustingMode) {
             val moveHandleSize = dp(24)
             // Position at keyboard center (used for bottom padding adjustment)
@@ -2476,7 +2447,7 @@ class InputView(
             adjustingDefaultButton.translationY = buttonsY
         }
         // 注意：进入调整模式会强制退出浮动（见 toggleAdjustingMode），所以这里不需要
-        // isEffectiveFloating 分支——浮动移动把手的摆放只由 updateHandlePosition 负责。
+        // isEffectiveFloating 分支；浮动控件由卡片底栏与四角边框负责。
 
         // Ensure all handles are brought to front to be above the overlay
         adjustingHeightHandle.bringToFront()
@@ -2557,6 +2528,7 @@ class InputView(
         // updateFloatingState()/updateKeyboardSize() 会按最终几何重算宽度、把手和命中区域，
         // 带着未提交的尺寸进去就会用旧几何覆盖掉用户刚拖出来的尺寸。
         flushPendingSizeCommit()
+        finishFloatingGesture()
         // persist=true 表示这是用户的手动切换：手动动作接管形态，清掉"自动浮动"标记，
         // 使其不再被转屏逻辑自动收回（下一次转屏仍会按设置重新评估）。
         // persist=false 由"横屏自动浮动"规则调用：只改运行时形态，不写回偏好，
@@ -2675,6 +2647,7 @@ class InputView(
         // 模式切换前先落地待提交尺寸（同 toggleFloatingMode）：下面的 updateFloatingState()/
         // updateKeyboardSize() 会按最终几何重算，未提交的尺寸会被旧几何覆盖或残留到之后的手势。
         flushPendingSizeCommit()
+        finishFloatingGesture()
         if (isFloating) {
             saveFloatingPosition(
                 keyboardView.translationX.toInt(),
@@ -2710,6 +2683,7 @@ class InputView(
         // 几何重算），若此刻缩放手势还没结束，先落地待提交尺寸，避免旧的浮动宽度被当成
         // docked 状态下的最终几何、或残留到之后的手势。
         flushPendingSizeCommit()
+        finishFloatingGesture()
         if (isAdjustingMode) {
             adjustingPendingHeightPercent = null
         }
@@ -2807,8 +2781,7 @@ class InputView(
             depthPx = mountainDepth
         )
 
-        // floatingMoveHandle serves as bottom padding adjuster in adjusting mode
-        // Use the same appearance as in floating mode
+        // The docked adjustment cross controls bottom padding.
         val moveHandleSize = dp(24)
         val moveBgDrawable = createHandleDrawable(moveHandleSize / 2f)
         val moveIconDrawable = ContextCompat.getDrawable(context, R.drawable.ic_move_handle_cross)?.mutate()
@@ -2838,99 +2811,44 @@ class InputView(
 
     }
 
+    private val floatingTouchableRect = Rect()
+
     fun getFloatingKeyboardRegion(outRegion: Region) {
         if (!isEffectiveFloating) return
-        val rect = Rect()
-
-        keyboardView.getHitRect(rect)
-
-        var preeditRectForRegion: Rect? = null
-        if (preedit.ui.root.visibility == View.VISIBLE) {
-            val preeditRect = Rect()
-            preedit.ui.root.getHitRect(preeditRect)
-            val textWidth = preedit.ui.actualContentWidth
-            if (textWidth > 0 && textWidth < preeditRect.width()) {
-                preeditRect.right = preeditRect.left + textWidth
+        if (floatingGestureActive) {
+            // Keep fast drags/resizes in this window until UP/CANCEL.
+            outRegion.set(0, 0, width, height)
+        } else {
+            floatingTouchableRect.set(
+                keyboardView.left + keyboardView.translationX.toInt(),
+                keyboardView.top + keyboardView.translationY.toInt(),
+                keyboardView.right + keyboardView.translationX.toInt(),
+                keyboardView.bottom + keyboardView.translationY.toInt(),
+            )
+            outRegion.set(floatingTouchableRect)
+            floatingChrome?.frame?.collectTouchableBounds(outRegion)
+            if (preedit.ui.root.visibility == VISIBLE) {
+                preedit.ui.root.getHitRect(floatingTouchableRect)
+                val textWidth = preedit.ui.actualContentWidth
+                if (textWidth > 0 && textWidth < floatingTouchableRect.width()) {
+                    floatingTouchableRect.right = floatingTouchableRect.left + textWidth
+                }
+                outRegion.op(floatingTouchableRect, Region.Op.UNION)
             }
-            preeditRectForRegion = preeditRect
-        }
-
-        var auxBarRectForRegion: Rect? = null
-        if (auxBarScrollView.visibility == View.VISIBLE) {
-            val auxRect = Rect()
-            auxBarScrollView.getHitRect(auxRect)
-            val auxWidth = auxBarContentWidth()
-            if (auxWidth > 0 && auxWidth < auxRect.width()) {
-                auxRect.right = auxRect.left + auxWidth
+            if (auxBarScrollView.visibility == VISIBLE) {
+                auxBarScrollView.getHitRect(floatingTouchableRect)
+                val auxWidth = auxBarContentWidth()
+                if (auxWidth > 0 && auxWidth < floatingTouchableRect.width()) {
+                    floatingTouchableRect.right = floatingTouchableRect.left + auxWidth
+                }
+                outRegion.op(floatingTouchableRect, Region.Op.UNION)
             }
-            auxBarRectForRegion = auxRect
+            // Union separate visible rectangles: a long-press popup must remain usable,
+            // without swallowing the empty space between it and the card.
+            popup.collectTouchableBounds(outRegion, floatingTouchableRect)
         }
-
-        if (floatingRightHandle.visibility == View.VISIBLE) {
-            val handleRect = Rect()
-            floatingRightHandle.getHitRect(handleRect)
-            rect.union(handleRect)
-        }
-
-        if (floatingBottomHandle.visibility == View.VISIBLE) {
-            val handleRect = Rect()
-            floatingBottomHandle.getHitRect(handleRect)
-            rect.union(handleRect)
-        }
-
-        if (adjustableHandle.visibility == View.VISIBLE) {
-            val handleRect = Rect()
-            adjustableHandle.getHitRect(handleRect)
-            rect.union(handleRect)
-        }
-
-        // Include adjusting mode handles if in adjusting mode (even in floating mode)
-        if (isAdjustingMode) {
-            if (adjustingHeightHandle.visibility == View.VISIBLE) {
-                val handleRect = Rect()
-                adjustingHeightHandle.getHitRect(handleRect)
-                rect.union(handleRect)
-            }
-
-            if (adjustingLeftMarginHandle.visibility == View.VISIBLE) {
-                val handleRect = Rect()
-                adjustingLeftMarginHandle.getHitRect(handleRect)
-                rect.union(handleRect)
-            }
-
-            if (adjustingRightMarginHandle.visibility == View.VISIBLE) {
-                val handleRect = Rect()
-                adjustingRightMarginHandle.getHitRect(handleRect)
-                rect.union(handleRect)
-            }
-
-            // adjustingBottomHandle has been merged with floatingMoveHandle
-            if (adjustableHandle.visibility == View.VISIBLE) {
-                val handleRect = Rect()
-                adjustableHandle.getHitRect(handleRect)
-                rect.union(handleRect)
-            }
-            if (adjustingConfirmButton.visibility == View.VISIBLE) {
-                val confirmRect = Rect()
-                adjustingConfirmButton.getHitRect(confirmRect)
-                rect.union(confirmRect)
-            }
-            if (adjustingDefaultButton.visibility == View.VISIBLE) {
-                val defaultRect = Rect()
-                adjustingDefaultButton.getHitRect(defaultRect)
-                rect.union(defaultRect)
-            }
-        }
-
-        // No extra inset needed now as handles provide padding and coverage
-
-        outRegion.set(rect)
-        if (preeditRectForRegion != null) {
-            outRegion.op(preeditRectForRegion, Region.Op.UNION)
-        }
-        if (auxBarRectForRegion != null) {
-            outRegion.op(auxBarRectForRegion, Region.Op.UNION)
-        }
+        getLocationInWindow(floatingInputLocation)
+        outRegion.translate(floatingInputLocation[0], floatingInputLocation[1])
     }
 
     private fun auxBarContentWidth(): Int {
@@ -3081,6 +2999,8 @@ class InputView(
     }
 
     private fun updateFloatingState() {
+        if (isEffectiveFloating) updateFloatingArea()
+        updateFloatingChromeLayout()
         val params = keyboardView.layoutParams as ConstraintLayout.LayoutParams
         if (isEffectiveFloating) {
             // Floating mode
@@ -3107,10 +3027,7 @@ class InputView(
             // Sync handles position
             updateHandlePosition()
             // Post update to ensure layout has happened
-            keyboardView.post {
-                clampFloatingPosition()
-                updateHandlePosition()
-            }
+            scheduleFloatingWindowFit()
 
             // Update preedit constraints for floating mode
             // It should be attached to top of keyboardView
@@ -3266,6 +3183,58 @@ class InputView(
 
     val keyboardView: View
 
+    internal fun showKeyEffect(key: KeyView) {
+        if (!key.isAttachedToWindow || !windowManager.view.isShown || !service.canShowTypingEffects()) return
+        val prefs = ThemeManager.prefs
+        val style = prefs.keyEffectStyle.getValue()
+        if (style == KeyEffectStyle.OFF || keyEffects.width == 0 || keyEffects.height == 0) return
+        keyEffects.style = style
+        keyEffects.setSpeed(prefs.keyEffectSpeed.getValue() / 100f)
+        keyEffects.setDensity(prefs.keyEffectDensity.getValue() / 100f)
+        keyEffects.accentColor = typingEffectColor()
+        key.getLocationInWindow(effectKeyLocation)
+        keyEffects.getLocationInWindow(effectLayerLocation)
+        keyEffects.onKeyHit(
+            effectKeyLocation[0] - effectLayerLocation[0] + key.width * 0.5f,
+            effectKeyLocation[1] - effectLayerLocation[1] + key.height * 0.5f,
+            key.width.toFloat(),
+            key.height.toFloat(),
+        )
+    }
+
+    internal fun showLandedEffect(text: String) {
+        if (!windowManager.view.isShown) return
+        val prefs = ThemeManager.prefs
+        keyEffects.landedDirection = prefs.landedEffectDirection.getValue()
+        keyEffects.landedSizeFactor = prefs.landedEffectSize.getValue() / 100f
+        keyEffects.landedSpeedFactor = prefs.landedEffectSpeed.getValue() / 100f
+        keyEffects.landedAllowHan = prefs.landedAllowHan.getValue()
+        keyEffects.landedAllowAlpha = prefs.landedAllowAlpha.getValue()
+        keyEffects.landedAllowSymbol = prefs.landedAllowSymbol.getValue()
+        keyEffects.accentColor = typingEffectColor()
+        keyEffects.onCommitText(text)
+    }
+
+    internal fun clearTypingEffects() = keyEffects.clear()
+
+    @Keep
+    private val onTypingEffectPreferenceChange = ManagedPreferenceProvider.OnChangeListener { key ->
+        if (key in ThemeManager.prefs.typingEffectPrefNames) clearTypingEffects()
+    }
+
+    private fun typingEffectColor(): Int {
+        val prefs = ThemeManager.prefs
+        val fallback = theme.accentKeyBackgroundColor
+        if (!prefs.keyEffectCustomColorEnabled.getValue()) return fallback
+        val color = prefs.keyEffectCustomColor.getValue().trim()
+        if (color.isEmpty()) return Color.HSVToColor(floatArrayOf(Random.nextFloat() * 360f, 0.55f, 1f))
+        return try {
+            Color.parseColor(color)
+        } catch (_: IllegalArgumentException) {
+            fallback
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent?): Boolean {
         return super.onTouchEvent(event)
     }
@@ -3284,6 +3253,7 @@ class InputView(
         // show KeyboardWindow by default
         windowManager.attachWindow(KeyboardWindow)
         windowManager.onWindowChanged = {
+            clearTypingEffects()
             if (isPhysicalCandidateBarMode) {
                 syncPhysicalCandidateBarLayout()
             } else {
@@ -3358,11 +3328,21 @@ class InputView(
                 endToStartOf(rightPaddingSpace)
                 bottomOfParent()
             })
+            add(keyEffects, lParams(0, 0) {
+                topToTop = windowManager.view.id
+                bottomToBottom = windowManager.view.id
+                startToStart = windowManager.view.id
+                endToEnd = windowManager.view.id
+            })
         }
 
         keyboardView.clipToOutline = true
         keyboardView.outlineProvider = keyboardOutlineProvider
-        keyboardView.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+        keyboardView.addOnLayoutChangeListener { view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (isEffectiveFloating && (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom)) {
+                clampFloatingPosition()
+                updateHandlePosition()
+            }
             view.invalidateOutline()
             keyBlurMaskView.markKeyRegionsDirty()
             keyBlurMaskView.invalidate()
@@ -3384,6 +3364,9 @@ class InputView(
             }
         })
 
+        addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) scheduleFloatingWindowFit()
+        }
         updateKeyboardSize()
 
         if (preedit.ui.root.id == View.NO_ID) {
@@ -3400,14 +3383,6 @@ class InputView(
         add(keyboardView, lParams(matchParent, wrapContent) {
             centerHorizontally()
             bottomOfParent()
-        })
-        add(floatingRightHandle, lParams(dp(10), dp(10)) {
-            startToStart = ConstraintLayout.LayoutParams.PARENT_ID
-            topToTop = ConstraintLayout.LayoutParams.PARENT_ID
-        })
-        add(floatingBottomHandle, lParams(dp(10), dp(10)) {
-            startToStart = ConstraintLayout.LayoutParams.PARENT_ID
-            topToTop = ConstraintLayout.LayoutParams.PARENT_ID
         })
         add(adjustableHandle, lParams(dp(24), dp(24)) {
             startToStart = ConstraintLayout.LayoutParams.PARENT_ID
@@ -3462,6 +3437,7 @@ class InputView(
         advancedPrefs.registerOnChangeListener(onKeyboardSizeChangeListener)
         keyboardPrefs.registerOnChangeListener(onCandidatePreferenceChangeListener)
         candidatesPrefs.registerOnChangeListener(onCandidatePreferenceChangeListener)
+        ThemeManager.prefs.registerOnChangeListener(onTypingEffectPreferenceChange)
         restoreFloatingAndOneHandState()
         updateFloatingState()
         updateFloatingHandlesVisibility()
@@ -3483,45 +3459,11 @@ class InputView(
         }
 
         kawaiiBar.view.setOnTouchListener { v, event ->
-            if (!isFloating) return@setOnTouchListener false
-            v.parent?.requestDisallowInterceptTouchEvent(true)
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    lastTouchX = event.rawX
-                    lastTouchY = event.rawY
-                    v.performClick()
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - lastTouchX
-                    val dy = event.rawY - lastTouchY
-                    keyboardView.translationX += dx
-                    keyboardView.translationY += dy
-                    clampFloatingPosition()
-                    refreshKeyboardBounds()
-                    // Sync preedit position
-                    preedit.ui.root.translationX = keyboardView.translationX
-                    preedit.ui.root.translationY = keyboardView.translationY
-
-                    // Sync handles position
-                    updateHandlePosition()
-                    lastTouchX = event.rawX
-                    lastTouchY = event.rawY
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                     v.parent?.requestDisallowInterceptTouchEvent(false)
-                     refreshKeyboardBounds() // Ensure bounds are correct after drag
-                     // Save position
-                     saveFloatingPosition(
-                        keyboardView.translationX.toInt(),
-                        keyboardView.translationY.toInt()
-                     )
-                     true
-                }
-                else -> false
-            }
+            if (!isEffectiveFloating) return@setOnTouchListener false
+            // Delegate only blank toolbar space; child buttons keep their own touch targets.
+            floatingChrome?.onToolbarTouch(v, event) ?: false
         }
+
     }
 
     /**
@@ -3655,10 +3597,7 @@ class InputView(
         kawaiiBar.view.setPadding(sidePadding, 0, sidePadding, 0)
         kawaiiBar.view.post { kawaiiBar.refreshButtonsLayout() }
         if (isEffectiveFloating) {
-            keyboardView.post {
-                clampFloatingPosition()
-                updateHandlePosition()
-            }
+            scheduleFloatingWindowFit()
         } else if (isOneHanded) {
             syncOneHandHandleUi()
         }
@@ -3722,9 +3661,11 @@ class InputView(
     }
 
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        navBarBottomInset = getNavBarBottomInset(insets)
         bottomPaddingSpace.updateLayoutParams<LayoutParams> {
-            bottomMargin = getNavBarBottomInset(insets)
+            bottomMargin = if (isEffectiveFloating) 0 else navBarBottomInset
         }
+        scheduleFloatingWindowFit()
         return insets
     }
 
@@ -3744,9 +3685,9 @@ class InputView(
     }
 
     override fun onStartHandleFcitxEvent() {
-        val inputPanelData = fcitx.runImmediately { inputPanelCached }
-        val inputMethodEntry = fcitx.runImmediately { inputMethodEntryCached }
-        val statusAreaActions = fcitx.runImmediately { statusAreaActionsCached }
+        val (inputPanelData, inputMethodEntry, statusAreaActions) = fcitx.runImmediately {
+            Triple(inputPanelCached, inputMethodEntryCached, statusAreaActionsCached)
+        }
         arrayOf(
             FcitxEvent.InputPanelEvent(inputPanelData),
             FcitxEvent.IMChangeEvent(inputMethodEntry),
@@ -3818,6 +3759,7 @@ class InputView(
         // 进入/退出实机候选栏模式会强制退出浮动（下方 syncPhysicalCandidateBarLayout 会
         // updateFloatingState + updateKeyboardSize），先落地待提交尺寸避免被旧几何覆盖。
         flushPendingSizeCommit()
+        finishFloatingGesture()
         if (enabled && isFloating) {
             isFloating = false
         }
@@ -3971,6 +3913,12 @@ class InputView(
         // 过程中触碰 windowManager 并往已 detach 的 keyboardView 上 post 任务；但回调和
         // 挂起标志必须清掉，否则残留的待提交值会被下一次手势的 flush 提交出去。
         cancelPendingSizeCommit()
+        floatingGestureActive = false
+        floatingGestureIsResize = false
+        floatingChrome?.stop()
+        popup.onTouchableRegionChanged = null
+        removeCallbacks(floatingWindowFitRunnable)
+        floatingWindowFitScheduled = false
         if (ClipboardSearchController.isActive) {
             service.stopClipboardSearch()
         }
@@ -3979,6 +3927,7 @@ class InputView(
         keyboardPrefs.unregisterOnChangeListener(onKeyboardSizeChangeListener)
         keyboardPrefs.unregisterOnChangeListener(onCandidatePreferenceChangeListener)
         candidatesPrefs.unregisterOnChangeListener(onCandidatePreferenceChangeListener)
+        ThemeManager.prefs.unregisterOnChangeListener(onTypingEffectPreferenceChange)
         ConfigProviders.removeButtonsLayoutListener(onButtonsLayoutChangeListener)
         ConfigProviders.removeIconChangeListener(onIconChangeListener)
         // Components that register on process-scoped singletons must undo that here:

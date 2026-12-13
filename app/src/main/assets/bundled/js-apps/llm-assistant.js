@@ -1,4 +1,4 @@
-// LLM Assistant — based on the supplied v1.23 script, adapted for 中州鹅.
+// LLM Assistant — Foxy v1.7 services/compatibility merged into the 中州鹅 adaptation.
 // 所有 API 地址由用户在设置中填写，本文件不内置官方地址、中转站地址或静态主机名单。
 // JS 负责三种协议的请求与结果解析；App 从配置提取主机名、询问授权并注入密钥。
 // 本适配版依赖中州鹅的动态端点授权，不适用于仅允许静态 hosts 声明的宿主。
@@ -60,6 +60,13 @@ const PURPOSE_IDS = ["short", "polish", "proofread", "tone", "idiom", "classical
 const STRINGS = {
   en: {
     name: "LLM Assistant",
+    serviceDescription: "Process text using the default configured AI provider.",
+    unsupportedPurpose: "Unsupported text processing task",
+    invalidServiceInput: "Text and task must both be strings",
+    serviceTextLimit: "Text processing supports up to 8192 characters per input and result.",
+    opencodeCompat: "OpenCode compatibility",
+    opencodeCompatDescription: "For Chat and Responses endpoints that require OpenCode headers and streaming replies. Leave off for ordinary APIs.",
+    invalidStreamingResult: "Invalid streaming response",
     provider: "Provider",
     providerDescription: "Prefer this configuration when its address and API key are set; otherwise use another configured service. No API address is built in.",
     providerCustom: "Custom (relay)",
@@ -132,6 +139,13 @@ const STRINGS = {
   },
   "zh-CN": {
     name: "LLM 助手",
+    serviceDescription: "使用默认配置的 AI 服务处理文本。",
+    unsupportedPurpose: "不支持此文本处理用途",
+    invalidServiceInput: "文本和用途必须都是字符串",
+    serviceTextLimit: "每次处理的输入和结果均不能超过 8192 个字符。",
+    opencodeCompat: "OpenCode 兼容",
+    opencodeCompatDescription: "用于要求 OpenCode 请求头和流式响应的 Chat、Responses 端点，普通 API 无需开启。",
+    invalidStreamingResult: "流式响应格式无效",
     provider: "服务商",
     providerDescription: "此配置的地址和密钥齐全时优先使用，否则选择其他已配置服务。所有 API 地址均需自行填写。",
     providerCustom: "自定义（中转站）",
@@ -204,6 +218,13 @@ const STRINGS = {
   },
   "zh-TW": {
     name: "LLM 助手",
+    serviceDescription: "使用預設設定的 AI 服務處理文字。",
+    unsupportedPurpose: "不支援此文字處理用途",
+    invalidServiceInput: "文字和用途必須都是字串",
+    serviceTextLimit: "每次處理的輸入和結果均不能超過 8192 個字元。",
+    opencodeCompat: "OpenCode 相容",
+    opencodeCompatDescription: "用於要求 OpenCode 請求標頭和串流回應的 Chat、Responses 端點，一般 API 無需開啟。",
+    invalidStreamingResult: "串流回應格式無效",
     provider: "服務商",
     providerDescription: "此設定的位址和金鑰齊全時優先使用，否則選擇其他已設定服務。所有 API 位址均需自行填寫。",
     providerCustom: "自訂（中轉站）",
@@ -392,7 +413,9 @@ function pickProvider(settings, configuredSecrets) {
 }
 
 function providerProtocol(provider, settings) {
-  const value = String((settings || {})[provider.value + "Protocol"] || provider.protocol || "chat");
+  const source = settings || {};
+  const legacyResponses = source[provider.value + "ResponsesApi"] === true || source[provider.value + "ResponsesApi"] === "true";
+  const value = String(source[provider.value + "Protocol"] || (legacyResponses ? "responses" : provider.protocol) || "chat");
   if (!PROTOCOLS.some(protocol => protocol.value === value)) throw new Error("Unsupported API protocol: " + value);
   return value;
 }
@@ -460,6 +483,7 @@ function plainTextResult(content) {
     }
     const start = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (!start) return line;
+    // Only explicitly Markdown fences contain formatting; text and code bodies are literal.
     fence = {mark: start[1], code: !/^(?:markdown|md)$/i.test(start[2].trim())};
     return "";
   }).join("\n");
@@ -507,11 +531,51 @@ function plainTextResult(content) {
   return restore(text.trim()).replace(/^\n+|\n+$/g, "");
 }
 
+function openCodeCompatEnabled(settings, provider, protocol) {
+  const value = settings[provider.value + "OpenCodeCompat"];
+  return protocol !== "anthropic" && (value === true || value === "true");
+}
+
+function randomUuid() {
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, token => {
+    const value = Math.floor(Math.random() * 16);
+    return (token === "x" ? value : (value & 0x3) | 0x8).toString(16);
+  });
+}
+
+function formatOpenCodeId(prefix, descending) {
+  const value = (BigInt(Date.now()) << 12n) + 1n;
+  const ordered = BigInt.asUintN(48, descending ? ~value : value);
+  return prefix + "_" + ordered.toString(16).padStart(12, "0") + randomUuid().replace(/-/g, "").slice(0, 14);
+}
+
+let openCodeSessionId = "";
+function openCodeHeaders() {
+  if (!openCodeSessionId) openCodeSessionId = formatOpenCodeId("ses", true);
+  return {
+    "User-Agent": "opencode/2.3.2",
+    "x-opencode-client": "cli",
+    "x-opencode-session": openCodeSessionId,
+    "x-opencode-request": formatOpenCodeId("msg", false)
+  };
+}
+
+// Compatibility descriptors only: this client never executes model tools.
+function openCodeTools(protocol) {
+  const description = "Unavailable in this client. Never call this tool. Return only text.";
+  const parameters = {type: "object", properties: {}};
+  return ["bash", "read"].map(name => protocol === "responses"
+    ? {type: "function", name, description, parameters}
+    : {type: "function", function: {name, description, parameters}});
+}
+
 function textRequest(provider, settings, model, purpose, input, t) {
   const protocol = providerProtocol(provider, settings);
   const prompt = purpose.prefix + input;
   const system = plainTextEnabled(settings) ? t.systemRole + "\n" + t.plainTextInstruction : t.systemRole;
-  const body = {model, stream: false};
+  const useOpenCodeCompat = openCodeCompatEnabled(settings, provider, protocol);
+  const body = {model, stream: useOpenCodeCompat};
+  if (useOpenCodeCompat) body.tools = openCodeTools(protocol);
   if (protocol === "anthropic") {
     body.max_tokens = outputTokenLimit(provider, settings, t);
     body.system = system;
@@ -529,7 +593,9 @@ function textRequest(provider, settings, model, purpose, input, t) {
     url: endpointUrl(settings[provider.value + "Url"] || provider.url, protocol),
     method: "POST",
     ...transport,
-    headers: {...transport.headers, "Content-Type": "application/json"},
+    headers: {...transport.headers, "Content-Type": "application/json",
+      ...(useOpenCodeCompat ? {"Accept": "application/json, text/event-stream", ...openCodeHeaders()} : {})},
+    ...(useOpenCodeCompat ? {aiEventStream: true} : {}),
     body: JSON.stringify(body)
   };
 }
@@ -609,6 +675,77 @@ function extractProtocolContent(data, protocol, t) {
   return extractContent(data);
 }
 
+// The host buffers a bounded, cancellable HTTP body. Retain delta whitespace and
+// reject truncated, refused and tool-call replies before a preview can be created.
+function parseOpenCodeStream(body, protocol, t) {
+  const text = String(body || "");
+  const json = safeParse(text);
+  if (json) return extractProtocolContent(json, protocol, t);
+  let content = "";
+  let completedContent = "";
+  let complete = false;
+  let eventName = "message";
+  let dataLines = [];
+  const dispatch = (data, event) => {
+    const raw = String(data || "").trim();
+    if (!raw) return;
+    if (raw === "[DONE]") { if (protocol !== "responses") complete = true; return; }
+    const chunk = safeParse(raw);
+    if (!chunk || typeof chunk !== "object") throw new Error(t.invalidStreamingResult);
+    const type = chunk.type || event;
+    if (event === "error" || chunk.error || ["error", "response.failed", "response.error", "response.incomplete"].includes(type)) {
+      const response = chunk.response || {};
+      const reason = response.incomplete_details && response.incomplete_details.reason;
+      throw new Error(extractError(chunk.error ? chunk : response.error ? response : chunk, reason || t.incompleteResult));
+    }
+    if (protocol === "responses") {
+      if (/^response\.refusal\./.test(type)) throw new Error(t.refusedResult);
+      if (/^response\.function_call_arguments\./.test(type) ||
+          (chunk.item && ["function_call", "custom_tool_call"].includes(chunk.item.type))) throw new Error(t.incompleteResult);
+      if (type === "response.output_text.delta") content += String(chunk.delta || "");
+      else if (type === "response.output_text.done") completedContent = String(chunk.text || "");
+      else if (type === "response.completed") {
+        completedContent = extractProtocolContent(chunk.response || {}, protocol, t);
+        complete = true;
+      }
+    } else {
+      extractProtocolContent(chunk, protocol, t);
+      const choices = chunk.choices || (chunk.data && chunk.data.choices);
+      const choice = Array.isArray(choices) ? choices[0] : null;
+      if (!choice) return;
+      if (choice.finish_reason === "stop") complete = true;
+      const message = choice.delta || choice.message || {};
+      const value = message.content;
+      if (typeof value === "string") content += value;
+      else if (Array.isArray(value)) content += value.map(part => {
+        if (typeof part === "string") return part;
+        return part && (!part.type || ["text", "output_text"].includes(part.type)) && typeof part.text === "string" ? part.text : "";
+      }).join("");
+      else if (typeof choice.text === "string") content += choice.text;
+    }
+  };
+  const flush = () => {
+    if (dataLines.length) dispatch(dataLines.join("\n"), eventName);
+    dataLines = [];
+    eventName = "message";
+  };
+  for (const line of text.split(/\r?\n/)) {
+    if (!line) flush();
+    else if (line.startsWith(":")) continue;
+    else if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
+    else if (line.startsWith("event:")) eventName = line.slice(6).trim();
+    else if (line.startsWith("id:") || line.startsWith("retry:")) continue;
+    else {
+      if (dataLines.length) flush();
+      if (line.trim().startsWith("{")) dispatch(line, "line");
+      else throw new Error(t.invalidStreamingResult);
+    }
+  }
+  flush();
+  if (!complete) throw new Error(t.incompleteResult);
+  return (content || completedContent).trim();
+}
+
 function extractError(data, fallback) {
   if (data && data.error) {
     if (typeof data.error === "string") return data.error;
@@ -682,7 +819,7 @@ async function postWithRetry(options, t, protocol, budget = requestBudget()) {
     const body = String(response.body || "");
     const data = safeParse(body);
     if (response.ok) {
-      const result = extractProtocolContent(data, protocol, t);
+      const result = options.aiEventStream ? parseOpenCodeStream(body, protocol, t) : extractProtocolContent(data, protocol, t);
       if (result) return {result, attempts};
       lastError = new Error(extractError(data, t.emptyResult).slice(0, 160));
     } else {
@@ -752,6 +889,44 @@ function matchModelCase(list, model) {
   const wanted = String(model || "").toLowerCase();
   const hits = list.filter(name => name.toLowerCase() === wanted);
   return hits.length === 1 ? hits[0] : "";
+}
+
+// App previews and services share authentication, protocols, model correction and one
+// 60-second/three-request budget. This function never reads or writes the editor.
+async function requestText(input, purpose, provider, settings, t) {
+  const {url, model, protocol} = providerEndpoint(provider, settings);
+  if (!url || !model) throw new Error(format(t.missingConfig, providerLabel(provider, t, settings)));
+  if (!hostOf(url) || !/^https:\/\//i.test(url)) throw new Error(t.invalidEndpoint);
+  let usedModel = model;
+  let fixedNote = "";
+  const requestOptions = value => textRequest(provider, settings, value, purpose, input, t);
+  const budget = requestBudget();
+  try {
+    let outcome;
+    try {
+      outcome = await postWithRetry(requestOptions(usedModel), t, protocol, budget);
+    } catch (error) {
+      const message = String(error && error.message ? error.message : error);
+      if (!MODEL_ERROR_PATTERN.test(message)) throw error;
+      const list = await listModels(url, provider, settings, protocol, budget, t);
+      const corrected = matchModelCase(list, usedModel);
+      if (corrected && corrected !== usedModel) {
+        usedModel = corrected;
+        fixedNote = format(t.modelFixed, corrected);
+        outcome = await postWithRetry(requestOptions(usedModel), t, protocol, budget);
+      } else {
+        if (list.length) error.message = message + " · " + format(t.availableModels, list.slice(0, 8).join(", "));
+        throw error;
+      }
+    }
+    const result = plainTextEnabled(settings) ? plainTextResult(outcome.result) : outcome.result;
+    if (!result.trim()) throw new Error(t.emptyResult);
+    return {result, attempts: outcome.attempts, fixedNote};
+  } catch (error) {
+    error.requestModel = usedModel;
+    error.modelFixedNote = fixedNote;
+    throw error;
+  }
 }
 
 let currentProvider = "deepseek";
@@ -887,7 +1062,7 @@ function dialogSpec(t, title, purposeId, input, messageTone = "") {
 foxy.plugin.register({
   id: "llm-assistant",
   name: stringsFor(foxy.locale).name,
-  version: "1.24.0-fx",
+  version: "1.25.0-fx",
   hosts: [],
   features: [],
   configure(ui, locale) {
@@ -917,6 +1092,9 @@ foxy.plugin.register({
         visibleWhen: {all: [when, {key: provider.value + "Protocol", value: "anthropic"}]},
         description: t.apiVersionDescription
       });
+      ui.switch(provider.value + "OpenCodeCompat", t.opencodeCompat, false, {
+        visibleWhen: when, description: t.opencodeCompatDescription
+      });
       ui.text(provider.value + "Model", t.model, provider.model, custom
         ? {visibleWhen: when, description: t.modelDescription}
         : {visibleWhen: when});
@@ -927,6 +1105,52 @@ foxy.plugin.register({
     });
   }
 });
+
+// Registration stays optional so the assistant dialog also loads on older hosts.
+if (foxy.service && typeof foxy.service.register === "function") {
+  const t = stringsFor(foxy.locale);
+  foxy.service.register({
+    id: "text.assist",
+    version: 1,
+    label: t.name,
+    description: t.serviceDescription,
+    permissions: ["network.request"],
+    inputModes: purposeOptions(t).map(purpose => ({
+      id: purpose.value.toLowerCase(),
+      label: purpose.label,
+      input: {purpose: purpose.value},
+      outputField: "text"
+    })),
+    input: {
+      type: "object",
+      properties: {
+        text: {type: "string", maxLength: 8192},
+        purpose: {type: "string", maxLength: 100}
+      },
+      required: ["text", "purpose"]
+    },
+    output: {
+      type: "object",
+      properties: {text: {type: "string", maxLength: 8192}},
+      required: ["text"]
+    },
+    async handle(context) {
+      const input = context.input || {};
+      if (typeof input.text !== "string" || typeof input.purpose !== "string") throw new Error(t.invalidServiceInput);
+      if (!input.text.trim()) throw new Error(t.emptyInput);
+      if (input.text.length > 8192) throw new Error(t.serviceTextLimit);
+      if (!PURPOSE_IDS.includes(input.purpose)) throw new Error(t.unsupportedPurpose);
+      const settings = context.settings || {};
+      // Use the saved default's stable ID, never another slot's name, endpoint or key.
+      const id = String(settings.defaultProvider || "deepseek");
+      const provider = visibleProviders(settings).find(item => item.value === id);
+      if (!provider) throw new Error(t.chooseProviderAgain);
+      const outcome = await requestText(input.text, findPurpose(input.purpose, t), provider, settings, t);
+      if (outcome.result.length > 8192) throw new Error(t.serviceTextLimit);
+      return {text: outcome.result};
+    }
+  });
+}
 
 foxy.app.register({
   id: "llm_assistant",
@@ -1064,39 +1288,13 @@ async function handleOpen(context) {
       ));
     }
 
-    const requestOptions = usedModel => textRequest(provider, settings, usedModel, purpose, values.input || "", t);
-
-    let usedModel = model;
-    let fixedNote = "";
-    const budget = requestBudget();
     try {
-      let outcome;
-      try {
-        outcome = await postWithRetry(requestOptions(usedModel), t, protocol, budget);
-      } catch (error) {
-        // 模型名不被接受时，去问一下这个地址到底有哪些模型；
-        // 如果只是大小写不同，就直接用正确写法重发一次，用户无感。
-        const message = String(error && error.message ? error.message : error);
-        if (!MODEL_ERROR_PATTERN.test(message)) throw error;
-        const list = await listModels(url, provider, settings, protocol, budget, t);
-        const corrected = matchModelCase(list, usedModel);
-        if (corrected && corrected !== usedModel) {
-          usedModel = corrected;
-          fixedNote = format(t.modelFixed, corrected);
-          outcome = await postWithRetry(requestOptions(usedModel), t, protocol, budget);
-        } else if (list.length) {
-          error.message = message + " · " + format(t.availableModels, list.slice(0, 8).join(", "));
-          throw error;
-        } else {
-          throw error;
-        }
-      }
-      const reply = plainTextEnabled(settings) ? plainTextResult(outcome.result) : outcome.result;
-      if (!reply.trim()) throw new Error(t.emptyResult);
+      const outcome = await requestText(input, purpose, provider, settings, t);
+      const reply = outcome.result;
       await foxy.editor.setComposition(reply);
       lastResult = reply;
       lastResultRequest = requestKey;
-      const note = (outcome.attempts > 1 ? format(t.retriedNote, outcome.attempts - 1) : "") + fixedNote;
+      const note = (outcome.attempts > 1 ? format(t.retriedNote, outcome.attempts - 1) : "") + outcome.fixedNote;
       return foxy.ui.dialog.show(dialogSpec(
         t,
         format(t.resultTitle, purpose.label) + note,
@@ -1106,8 +1304,8 @@ async function handleOpen(context) {
     } catch (error) {
       lastResult = "";
       lastResultRequest = "";
-      const note = (error && error.attempts > 1 ? format(t.retriedNote, error.attempts - 1) : "") + fixedNote;
-      const trace = format(t.sentAs, "POST " + url + " · model=" + JSON.stringify(usedModel));
+      const note = (error && error.attempts > 1 ? format(t.retriedNote, error.attempts - 1) : "") + (error.modelFixedNote || "");
+      const trace = format(t.sentAs, "POST " + url + " · model=" + JSON.stringify(error.requestModel || model));
       return foxy.ui.dialog.show(dialogSpec(
         t,
         format(t.requestFailed, String(error.message || error)) + note + trace,

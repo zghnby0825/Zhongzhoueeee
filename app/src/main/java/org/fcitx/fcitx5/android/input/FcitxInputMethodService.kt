@@ -5,6 +5,9 @@
 
 package org.fcitx.fcitx5.android.input
 
+import org.fcitx.fcitx5.android.input.config.timeP4ConfigWork
+import org.fcitx.fcitx5.android.utils.P4ViewTiming
+
 import android.annotation.SuppressLint
 import android.content.ClipDescription
 import android.content.BroadcastReceiver
@@ -18,6 +21,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Looper
 import android.os.Bundle
 import android.os.SystemClock
 import android.text.InputType
@@ -60,6 +64,9 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.EmptyCoroutineContext
 import org.fcitx.fcitx5.android.R
@@ -98,6 +105,7 @@ import org.fcitx.fcitx5.android.data.clipboard.ClipboardCategory
 import org.fcitx.fcitx5.android.input.cursor.CursorRange
 import org.fcitx.fcitx5.android.input.voice.js.JsAppDialog
 import org.fcitx.fcitx5.android.input.voice.js.JsAppInputConnection
+import org.fcitx.fcitx5.android.input.voice.js.JsTextProcessingController
 import org.fcitx.fcitx5.android.input.cursor.CursorTracker
 import org.fcitx.fcitx5.android.input.keyboard.SpaceLongPressBehavior
 import org.fcitx.fcitx5.android.input.keyboard.StickyModifierController
@@ -182,6 +190,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     private var inputBindingGeneration = 0
     private var inputSessionGeneration = 0
     internal val editorSession = EditorSessionTracker()
+    internal val textProcessing = JsTextProcessingController(this)
+    private val textProcessingEvents = MutableStateFlow(0L)
     private var statisticsStore: InputStats? = null
     private var statisticsSourceStore: InputStats? = null
     private var statisticsSourceCache: InputStatisticsSource? = null
@@ -195,6 +205,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     internal val stickyModifiers = StickyModifierController()
 
     private fun endEditorWork() {
+        textProcessing.detach()
         statisticsStore?.endSession()
         jsAppDismiss?.invoke()
         stickyModifiers.cancelAll()
@@ -461,25 +472,33 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         }
     }
 
-    private fun replaceInputView(theme: Theme): InputView {
+    private fun replaceInputView(theme: Theme): InputView = timeP4ConfigWork("view.input.replace") {
         val startedAt = SystemClock.elapsedRealtime()
-        val newInputView = InputView(this, fcitx, theme)
-        setInputView(newInputView)
-        inputDeviceManager.setInputView(newInputView)
-        inputView = newInputView
+        val newInputView = P4ViewTiming.span("view.input.construct", "InputView") {
+            InputView(this, fcitx, theme)
+        }
+        P4ViewTiming.spanLazy("view.input.bind", { "InputView" }, { P4ViewTiming.viewId(newInputView) }) {
+            setInputView(newInputView)
+            inputDeviceManager.setInputView(newInputView)
+            inputView = newInputView
+        }
         Logx.i(LogTag.ColdStart, "replaceInputView duration=${SystemClock.elapsedRealtime() - startedAt}ms")
-        return newInputView
+        newInputView
     }
 
     private fun replaceCandidateView(theme: Theme): CandidatesView {
-        val newCandidatesView = CandidatesView(this, fcitx, theme)
-        // replace CandidatesView manually
-        contentView.removeView(candidatesView)
-        // put CandidatesView directly under content view
-        contentView.addView(newCandidatesView)
-        inputDeviceManager.setCandidatesView(newCandidatesView)
-        candidatesView = newCandidatesView
-        candidatesView?.onPositionChanged = { inputView?.updateAuxBarPosition() }
+        val newCandidatesView = P4ViewTiming.span("view.candidates.construct", "CandidatesView") {
+            CandidatesView(this, fcitx, theme)
+        }
+        P4ViewTiming.spanLazy("view.candidates.bind", { "CandidatesView" }, { P4ViewTiming.viewId(newCandidatesView) }) {
+            // replace CandidatesView manually
+            contentView.removeView(candidatesView)
+            // put CandidatesView directly under content view
+            contentView.addView(newCandidatesView)
+            inputDeviceManager.setCandidatesView(newCandidatesView)
+            candidatesView = newCandidatesView
+            candidatesView?.onPositionChanged = { inputView?.updateAuxBarPosition() }
+        }
         return newCandidatesView
     }
 
@@ -522,8 +541,10 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     @Keep
-    private val recreateCandidatesViewListener = ManagedPreferenceProvider.OnChangeListener {
-        replaceCandidateView(ThemeManager.activeTheme)
+    private val recreateCandidatesViewListener = ManagedPreferenceProvider.OnChangeListener { key ->
+        if (CandidatesViewRecreatePolicy.requiresRecreation(key)) {
+            replaceCandidateView(ThemeManager.activeTheme)
+        }
     }
 
     /**
@@ -593,18 +614,113 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         }
         val ticket = FcitxDaemon.captureInputKey() ?: return Job().apply { complete() }
         val statisticsSource = captureStatisticsSource(ticket.generation)
-        return postFcitxJob(category, fcitx.interactiveDispatcher) {
+        val orderedText = textProcessing.needsOrderedKeys
+        return postFcitxJob(category, if (orderedText || category == "literal") null else fcitx.interactiveDispatcher) {
             if (FcitxDaemon.canDeliverInputKey(ticket)) {
-                if (statisticsSource == null) block(ticket)
-                else {
-                    val api = this
-                    withContext(statisticsSource) { block(api, ticket) }
-                }
+                // Text capture awaits Main's editor delivery outside the native owner.
+                // This remains the same FIFO, admission ticket and single native owner.
+                val api = if (orderedText) textProcessing.orderedApi(this) else this
+                if (orderedText) awaitTextProcessingEvents(this)
+                if (statisticsSource == null) block(api, ticket)
+                else withContext(statisticsSource) { block(api, ticket) }
+                if (orderedText) awaitTextProcessingEvents(this)
             }
-        }.also { job -> job.invokeOnCompletion { FcitxDaemon.releaseInputKey(ticket) } }
+        }.also { job -> job.invokeOnCompletion { failure ->
+            FcitxDaemon.releaseInputKey(ticket)
+            if (orderedText && failure != null) lifecycleScope.launch(Dispatchers.Main.immediate) { textProcessing.detach() }
+        } }
     }
 
     fun postFcitxKeyJob(block: suspend FcitxAPI.() -> Unit): Job = postFcitxKeyJob("key", block)
+
+    /** Literal keys, clipboard text and final voice results share the admitted input FIFO. */
+    fun commitLiteralTextOrdered(text: String, cursor: Int = -1, onResult: ((Boolean) -> Unit)? = null): Job {
+        val editor = editorSession.capture()
+        val connection = currentInputConnection
+        if (editor == null || connection == null) {
+            onResult?.invoke(false)
+            return Job().apply { complete() }
+        }
+        var accepted = false
+        return postFcitxKeyJobWithTicket("literal") { ticket ->
+            val current = withContext(Dispatchers.Main.immediate) {
+                editor.isCurrent() && currentInputConnection === connection && FcitxDaemon.canDeliverInputKey(ticket)
+            }
+            if (!current) return@postFcitxKeyJobWithTicket
+            awaitTextProcessingEvents(this)
+            val capturing = withContext(Dispatchers.Main.immediate) { textProcessing.isActive }
+            if (capturing) confirmRimeForTextProcessing(this)
+            else if (inputMethodEntryCached.languageCode.startsWith("zh")) {
+                if (clientPreeditCached.isNotEmpty() || inputPanelCached.preedit.isNotEmpty()) {
+                    check(select(0)) { "Pending Rime candidate could not be confirmed" }
+                    awaitTextProcessingEvents(this)
+                }
+            } else withContext(Dispatchers.Main.immediate) {
+                if (editor.isCurrent() && currentInputConnection === connection) finishComposingEditorText()
+            }
+            reset()
+            awaitTextProcessingEvents(this)
+            withContext(Dispatchers.Main.immediate) {
+                if (editor.isCurrent() && currentInputConnection === connection && FcitxDaemon.canDeliverInputKey(ticket)) {
+                    accepted = dispatchCommitText(text, cursor) == CommitRequestResult.REQUEST_ACCEPTED
+                }
+            }
+        }.also { job -> job.invokeOnCompletion { onResult?.invoke(accepted) } }
+    }
+
+    internal fun postTextProcessingJob(block: suspend FcitxAPI.() -> Unit): Job =
+        postFcitxKeyJob("text-processing", block)
+
+    /** A marker in the same native event FIFO confirms that every earlier effect reached Main. */
+    internal suspend fun awaitTextProcessingEvents(api: FcitxAPI) {
+        val marker = api.enqueueInputEventBarrier()
+        check(marker > 0) { "Input event delivery barriers are unavailable" }
+        withTimeout(5_000L) { textProcessingEvents.first { it >= marker } }
+    }
+
+    internal fun discardTextProcessingKey(timestamp: Int) { cachedKeyEvents.remove(timestamp) }
+
+    internal suspend fun confirmRimeForTextProcessing(api: FcitxAPI) {
+        awaitTextProcessingEvents(api)
+        if (!api.isEmpty()) {
+            check(api.select(0)) { "Pending Rime candidate could not be confirmed" }
+            awaitTextProcessingEvents(api)
+            check(api.isEmpty()) { "Rime still has pending composition" }
+        }
+    }
+
+    internal fun canUseTextProcessing(): Boolean =
+        editorSession.isActive && applicationInputConnection != null && jsAppInputConnection == null &&
+            currentInputEditorInfo != null && currentInputEditorInfo.inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_NULL &&
+            capabilityFlags.flags and (CapabilityFlag.PasswordOrSensitive.flag or CapabilityFlag.Disable.flag) == 0UL
+
+    internal fun renderTextProcessing(text: FormattedText, anchor: Int): Boolean {
+        val ic = applicationInputConnection ?: return false
+        val target = anchor + text.cursor.coerceIn(0, text.length)
+        composing.update(anchor, anchor + text.length)
+        composingText = text
+        selection.predict(target)
+        var accepted = false
+        ic.withBatchEdit {
+            accepted = setComposingText(text.toSpannedString(highlightColor), 1)
+            if (accepted && target != anchor + text.length) accepted = setSelection(target, target)
+        }
+        return accepted
+    }
+
+    internal fun finishTextProcessing(ic: android.view.inputmethod.InputConnection, text: String, anchor: Int): Boolean {
+        if (ic !== applicationInputConnection || jsAppInputConnection != null) return false
+        selection.predict(anchor + text.length)
+        resetComposingState()
+        return ic.commitText(text, 1)
+    }
+
+    internal fun abandonTextProcessingProjection() { resetComposingState() }
+
+    internal fun releaseTextProcessing() {
+        resetComposingState()
+        applicationInputConnection?.finishComposingText()
+    }
 
     /** All privacy checks are repeated at delivery, before statistics receives any text. */
     private fun activeStatistics(): InputStats? {
@@ -727,6 +843,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     fun commitCandidateCharacter(character: String): Job {
         val token = editorSession.capture() ?: return Job().apply { complete() }
         val connection = currentInputConnection ?: return Job().apply { complete() }
+        val orderedText = textProcessing.needsOrderedKeys
         return postFcitxKeyJobWithTicket("candidate-character") { ticket ->
             val current = withContext(Dispatchers.Main.immediate) {
                 token.isCurrent() && currentInputConnection === connection &&
@@ -734,10 +851,12 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             }
             if (!current || !FcitxDaemon.canDeliverInputKey(ticket)) return@postFcitxKeyJobWithTicket
             reset()
+            if (orderedText) awaitTextProcessingEvents(this)
             withContext(Dispatchers.Main.immediate) {
                 if (token.isCurrent() && currentInputConnection === connection &&
                     FcitxDaemon.canDeliverInputKey(ticket)) {
-                    commitText(character)
+                    // Already in the input FIFO: finish this character before the next job.
+                    dispatchCommitText(character, -1)
                 }
             }
         }
@@ -866,6 +985,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             events.collect { event ->
                 if (!FcitxDaemon.isCurrentInputSession(event.inputSession)) return@collect
                 androidx.tracing.trace("rime.direct.consume") { handleFcitxEvent(event) }
+                if (event is FcitxEvent.InputBarrierEvent) textProcessingEvents.value = event.id
             }
         }
         pkgNameCache = PackageNameCache(this)
@@ -902,6 +1022,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         inputDeliveryDiagnostics.received(event)
         when (event) {
             is FcitxEvent.ReadyEvent -> {
+                textProcessing.detach()
+                textProcessingEvents.value = 0L
                 resetCandidatePagingModeCache()
                 rebindCurrentInputStateToFcitx()
             }
@@ -926,6 +1048,10 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             is FcitxEvent.StatisticsKeyEvent -> recordStatisticsKey(event)
             is FcitxEvent.StatisticsKeysEvent -> recordStatisticsKeys(event)
             is FcitxEvent.KeyEvent -> event.data.let event@{
+                if (textProcessing.forwarded(it)) {
+                    cachedKeyEvents.remove(it.timestamp)
+                    return@event
+                }
                 if (it.states.virtual) {
                     // KeyEvent from virtual keyboard
                     //
@@ -1086,6 +1212,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     fun handleBackspaceDirectly() {
+        if (textProcessing.directBackspace()) return
         if (jsAppInputConnection != null) { sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return }
         val ic = currentInputConnection ?: return
         val editorInfo = currentInputEditorInfo
@@ -1185,7 +1312,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     fun commitText(text: String, cursor: Int = -1) {
-        dispatchCommitText(text, cursor)
+        if (textProcessing.needsOrderedKeys) commitLiteralTextOrdered(text, cursor)
+        else dispatchCommitText(text, cursor)
     }
 
     // A true InputConnection return value acknowledges the request, not that a
@@ -1193,11 +1321,23 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     // connection: the old editor might already have sent the same text.
     private enum class CommitRequestResult { NO_CONNECTION, REQUEST_ACCEPTED, REQUEST_REJECTED }
 
+    internal fun canShowTypingEffects(): Boolean =
+        Looper.myLooper() == Looper.getMainLooper() && isInputViewShown && editorSession.isActive &&
+            jsAppInputConnection == null &&
+            capabilityFlags.flags and (CapabilityFlag.PasswordOrSensitive.flag or CapabilityFlag.Disable.flag) == 0UL &&
+            !org.fcitx.fcitx5.android.FcitxApplication.getInstance().isDirectBootMode &&
+            !prefs.advanced.disableAnimation.getValue()
+
     private fun dispatchCommitText(text: String, cursor: Int): CommitRequestResult {
+        textProcessing.capture(text, cursor)?.let { accepted ->
+            return if (accepted) CommitRequestResult.REQUEST_ACCEPTED else CommitRequestResult.REQUEST_REJECTED
+        }
         jsAppInputConnection?.let {
             return if (it.commitText(text, 1)) CommitRequestResult.REQUEST_ACCEPTED else CommitRequestResult.REQUEST_REJECTED
         }
         val ic = currentInputConnection ?: return CommitRequestResult.NO_CONNECTION
+        val effectEditor = if (text.isNotEmpty() && ThemeManager.prefs.landedEffectEnabled.getValue() &&
+            canShowTypingEffects()) editorSession.capture() else null
         var accepted = false
         // when composing text equals commit content, finish composing text as-is
         if (composing.isNotEmpty() && composingText.toString() == text) {
@@ -1211,27 +1351,31 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 }
                 accepted = ic.finishComposingText()
             }
-            return if (accepted) CommitRequestResult.REQUEST_ACCEPTED else CommitRequestResult.REQUEST_REJECTED
-        }
-        // committed text should replace composing (if any), replace selected range (if any),
-        // or simply prepend before cursor
-        val start = if (composing.isEmpty()) selection.latest.start else composing.start
-        resetComposingState()
-        if (cursor == -1) {
-            selection.predict(start + text.length)
-            accepted = ic.commitText(text, 1)
         } else {
-            val target = start + cursor
-            selection.predict(target)
-            ic.withBatchEdit {
-                accepted = commitText(text, 1)
-                setSelection(target, target)
+            // Replace composing text or the selection, or insert at the cursor.
+            val start = if (composing.isEmpty()) selection.latest.start else composing.start
+            resetComposingState()
+            if (cursor == -1) {
+                selection.predict(start + text.length)
+                accepted = ic.commitText(text, 1)
+            } else {
+                val target = start + cursor
+                selection.predict(target)
+                ic.withBatchEdit {
+                    accepted = commitText(text, 1)
+                    setSelection(target, target)
+                }
             }
         }
-        return if (accepted) CommitRequestResult.REQUEST_ACCEPTED else CommitRequestResult.REQUEST_REJECTED
+        if (!accepted) return CommitRequestResult.REQUEST_REJECTED
+        if (effectEditor?.isCurrent() == true && ic === applicationInputConnection && canShowTypingEffects()) {
+            inputView?.showLandedEffect(text)
+        }
+        return CommitRequestResult.REQUEST_ACCEPTED
     }
 
     fun setVoiceComposingText(text: String) {
+        if (textProcessing.voice(text, final = false)) return
         val ic = currentInputConnection ?: return
         if (text.isBlank()) return
         val start = if (composing.isEmpty()) selection.latest.start else composing.start
@@ -1248,6 +1392,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     fun clearVoiceComposingText() {
+        if (textProcessing.voice("", final = false)) return
         val ic = currentInputConnection ?: return
         if (composing.isEmpty()) return
         resetComposingState()
@@ -1255,6 +1400,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     fun commitVoiceText(text: String) {
+        if (textProcessing.needsOrderedKeys) { commitLiteralTextOrdered(text); return }
         val ic = currentInputConnection ?: return
         if (text.isBlank()) return
         Logx.i(LogTag.Voice, "voice commit len=${text.length} composing=${composing.isNotEmpty()} same=${composingText.toString() == text}")
@@ -1277,6 +1423,14 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
      * manager froze the keyboard for the duration of the copy.
      */
     suspend fun commitClipboardEntry(text: String): Boolean {
+        if (textProcessing.needsOrderedKeys) {
+            val accepted = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            val job = commitLiteralTextOrdered(text, onResult = { accepted.complete(it) })
+            return try { accepted.await() } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                job.cancel()
+                throw cancelled
+            }
+        }
         val connection = currentInputConnection ?: return false
         val token = editorSession.capture() ?: return false
         val staged = withContext(Dispatchers.IO) {
@@ -1353,6 +1507,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     fun deleteSelection() {
+        if (textProcessing.directBackspace(selectionOnly = true)) return
         if (jsAppInputConnection != null) {
             (jsAppInputConnection as? JsAppInputConnection)?.deleteSelection()
             return
@@ -1395,7 +1550,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             val end = max(lastSelection.end + offsetEnd, 0)
             if (start > end) return
             selection.predict(start, end)
-            it.setSelection(start, end)
+            val accepted = it.setSelection(start, end)
+            if (accepted) textProcessing.selection(start, end) else textProcessing.detach()
         }
     }
 
@@ -1408,7 +1564,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         if (lastSelection.isEmpty()) return
         val end = lastSelection.end
         selection.predict(end)
-        currentInputConnection?.setSelection(end, end)
+        if (currentInputConnection?.setSelection(end, end) == true) textProcessing.selection(end, end)
+        else textProcessing.detach()
     }
 
     private lateinit var lastKnownConfig: Configuration
@@ -1452,6 +1609,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         lastKnownConfig = uiConfig
     }
 
+    private var randomThemeSession: EditorSessionTracker.Token? = null
+
     override fun onWindowShown() {
         super.onWindowShown()
         FcitxDaemon.setKeyboardWindowVisible(true)
@@ -1459,9 +1618,13 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             styledColorOrDefault(android.R.attr.colorAccent, DefaultHighlightColor).alpha(0.4f)
         InputFeedbacks.syncSystemPrefs()
         applyPendingThemeIfPossible()
+        inputView?.onFloatingWindowShown()
     }
 
     override fun onWindowHidden() {
+        textProcessing.detach()
+        inputView?.clearTypingEffects()
+        inputView?.onFloatingWindowHidden()
         FcitxDaemon.setKeyboardWindowVisible(false)
         super.onWindowHidden()
     }
@@ -1782,13 +1945,15 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     /** Match AlphabetKey in ordinary text editors for an unmodified letter macro tap. */
-    internal fun useVirtualLetterForMacroTap(): Boolean {
+    internal fun useVirtualLetterForMacroTap(allowCaseLocks: Boolean = false): Boolean {
         if (!editorSession.isActive || jsAppInputConnection != null || currentInputConnection == null) return false
         val inputType = currentInputEditorInfo?.inputType ?: return false
         val textEditorMask = InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        val meta = simulatedMetaState(KeyEvent.KEYCODE_A)
+        val modifiers = if (allowCaseLocks) meta and KeyEvent.META_CAPS_LOCK_ON.inv() else meta
         return inputType and textEditorMask == InputType.TYPE_CLASS_TEXT &&
             !macroInput.hasPressedKeys && !stickyModifiers.hasActiveModifiers &&
-            !virtualShiftLockOn && simulatedMetaState(KeyEvent.KEYCODE_A) == 0
+            (allowCaseLocks || !virtualShiftLockOn) && modifiers == 0
     }
 
     /** Match the built-in keypad for plain KP digit taps in number/phone editors. */
@@ -1809,6 +1974,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         action: Int,
         fromMacro: Boolean = false,
         virtualMacroKey: Boolean = false,
+        implicitLetterShift: Boolean = false,
     ) {
         val eventTime = SystemClock.uptimeMillis()
         if (action == KeyEvent.ACTION_DOWN) {
@@ -1823,7 +1989,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         } else if (action == KeyEvent.ACTION_UP) {
             updateSimulatedModifierCount(keyCode, action)
         }
-        val metaState = simulatedMetaState(keyCode)
+        val metaState = simulatedMetaState(keyCode) or (if (implicitLetterShift) KeyEvent.META_SHIFT_ON else 0)
         // Use InputDevice.SOURCE_KEYBOARD so the system uses the physical keyboard KeyCharacterMap
         // This makes function keys (F1-F12) return unicodeChar = 0 and follow the keyCodeToSym path
         val event = KeyEvent(
@@ -1877,6 +2043,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         editor: EditorSessionTracker.Token,
         cancelled: Boolean,
         virtualMacroKey: Boolean = false,
+        implicitLetterShift: Boolean = false,
     ) {
         val current = editor.isCurrent()
         if (cancelled || !current) {
@@ -1887,7 +2054,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             } else if (keyCode == KeyEvent.KEYCODE_NUM_LOCK) simulatedNumLockPressed = false
         }
         if (current) {
-            sendSimulatedKeyEvent(keyCode, scanCode, KeyEvent.ACTION_UP, fromMacro = true, virtualMacroKey = virtualMacroKey)
+            sendSimulatedKeyEvent(keyCode, scanCode, KeyEvent.ACTION_UP, fromMacro = true,
+                virtualMacroKey = virtualMacroKey, implicitLetterShift = implicitLetterShift)
         } else {
             updateSimulatedModifierCount(keyCode, KeyEvent.ACTION_UP)
         }
@@ -2043,7 +2211,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     fun stopClipboardSearch() { ClipboardSearchController.stop() }
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
+        textProcessing.detach()
         inputView?.onEditorInputSessionStarting()
+        inputView?.clearTypingEffects()
         statisticsStore?.endSession()
         jsAppDismiss?.invoke()
         anchorPosition.fill(0f)
@@ -2089,6 +2259,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         // Android may show a retained keyboard window for a non-editor too.
         // TYPE_NULL terminals are promoted by their first actual key/action.
         try {
+            maybeRandomizeThemeOnShow(restarting)
             val inputSessionGeneration = this.inputSessionGeneration
             Timber.d("onStartInputView: restarting=$restarting")
             MainService.startSyncService(this, "ime-start-input-view", imeSyncActive = true)
@@ -2129,6 +2300,12 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             }
             updateStatusIcon()
         }
+    }
+
+    private fun maybeRandomizeThemeOnShow(restarting: Boolean) {
+        if (restarting || !ThemeManager.prefs.randomThemeOnShow.getValue() || randomThemeSession?.isCurrent() == true) return
+        randomThemeSession = editorSession.capture() ?: return
+        ThemeManager.pickRandomThemeFromLibrary()
     }
 
     private fun ensurePreferredVoiceInputProviderAvailable() {
@@ -2255,6 +2432,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             // cursor update can't match any prediction: it's treated as a user input
             selection.resetTo(newSelStart, newSelEnd)
         }
+        val captureWasActive = textProcessing.isActive
+        if (textProcessing.selection(newSelStart, newSelEnd)) return
+        if (captureWasActive) return // Capture exit already finished this editor and queued native focus cleanup.
         // skip selection range update, we only care about selection cursor (zero width) here
         if (newSelStart != newSelEnd) return
         // do reset if composing is empty && input panel is not empty
@@ -2285,15 +2465,29 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 }
             }
         } else {
-            Timber.d("handleCursorUpdate: focus out/in")
-            resetComposingState()
-            // cursor outside composing range, finish composing as-is
-            currentInputConnection?.finishComposingText()
-            // `fcitx.reset()` here would commit preedit after new cursor position
-            // since we have `ClientUnfocusCommit`, focus out and in would do the trick
-            postFcitxJob {
-                focusOutIn()
+            finishComposingOnCursorExit(editorSession.capture(), currentInputConnection)
+        }
+    }
+
+    internal fun finishTextProcessingOnCursorExit(editor: EditorSessionTracker.Token?, connection: android.view.inputmethod.InputConnection?) {
+        if (editor?.isCurrent() != true || connection !== applicationInputConnection || jsAppInputConnection != null) return
+        finishComposingOnCursorExit(editor, connection)
+    }
+
+    private fun finishComposingOnCursorExit(editor: EditorSessionTracker.Token?, connection: android.view.inputmethod.InputConnection?) {
+        if (connection == null || currentInputConnection !== connection || editor?.isCurrent() == false) return
+        val expectedSession = FcitxDaemon.currentInputSession
+        Timber.d("handleCursorUpdate: focus out/in")
+        resetComposingState()
+        connection.finishComposingText()
+        // reset() can commit old preedit at the new cursor. Focus cleanup revokes that composition.
+        // Ordinary selection/composing ACKs cannot revoke an already queued FIFO cleanup.
+        postFcitxJob {
+            val current = withContext(Dispatchers.Main.immediate) {
+                currentInputConnection === connection && editor?.isCurrent() != false &&
+                    FcitxDaemon.currentInputSession == expectedSession
             }
+            if (current) focusOutIn()
         }
     }
 
@@ -2303,6 +2497,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     // because of https://android.googlesource.com/platform/frameworks/base.git/+/refs/tags/android-11.0.0_r45/core/java/android/view/inputmethod/BaseInputConnection.java#851
     // it's not possible to set cursor inside composing text
     private fun updateComposingText(text: FormattedText) {
+        if (textProcessing.preedit(text)) return
         jsAppInputConnection?.let {
             (it as? JsAppInputConnection)?.updateComposition(text.toSpannedString(highlightColor), text.cursor)
             return
@@ -2364,6 +2559,11 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
      * Also updates internal composing state of [FcitxInputMethodService].
      */
     fun finishComposing() {
+        textProcessing.detach()
+        finishComposingEditorText()
+    }
+
+    private fun finishComposingEditorText() {
         jsAppInputConnection?.let { it.finishComposingText(); return }
         val ic = currentInputConnection ?: return
         if (composing.isEmpty()) return
@@ -2437,6 +2637,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        textProcessing.detach()
+        inputView?.clearTypingEffects()
         statisticsStore?.endSession()
         Timber.d("onFinishInputView: finishingInput=$finishingInput")
         stickyModifiers.cancelAll()
@@ -2463,6 +2665,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onFinishInput() {
+        inputView?.clearTypingEffects()
         jsAppDismiss?.invoke()
         editorSession.end()
         endEditorWork()
@@ -2521,7 +2724,11 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     internal var jsAppInputConnection: android.view.inputmethod.InputConnection? = null
         set(value) {
-            if (field !== value) statisticsStore?.endSession()
+            if (field !== value) {
+                textProcessing.detach()
+                statisticsStore?.endSession()
+                inputView?.clearTypingEffects()
+            }
             field = value
         }
     internal var jsAppDismiss: (() -> Unit)? = null

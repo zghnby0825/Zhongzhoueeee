@@ -103,6 +103,13 @@ class Snapshot(
 internal class RawInputState(val text: String, val caretBytes: Int)
 
 internal object Native {
+    @Volatile var engineLogSink: ((Char, String) -> Unit)? = null
+
+    // Called from librime threads after the native bridge has written the logcat copy.
+    @JvmStatic private fun persistEngineLog(level: Int, message: String) {
+        "IWEF".getOrNull(level)?.let { engineLogSink?.invoke(it, message) }
+    }
+
     init { System.loadLibrary("direct-rime") }
     /** Select the built-in engine after the current engine has stopped. */
     external fun selectBuiltin()

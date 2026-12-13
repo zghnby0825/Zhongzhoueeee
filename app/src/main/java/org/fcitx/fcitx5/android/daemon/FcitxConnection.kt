@@ -6,14 +6,17 @@ package org.fcitx.fcitx5.android.daemon
 
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import org.fcitx.fcitx5.android.core.FcitxAPI
-import kotlin.coroutines.ContinuationInterceptor
+import org.fcitx.fcitx5.android.core.FcitxImmediateState
 import kotlin.coroutines.CoroutineContext
 
 /** Retain lifecycle cancellation, without dispatching a cached read off the caller. */
-internal fun <T> runImmediatelyInContext(context: CoroutineContext, block: suspend () -> T): T =
-    runBlocking(context.minusKey(ContinuationInterceptor)) { block() }
+internal fun <T> runImmediatelyInContext(context: CoroutineContext, block: () -> T): T {
+    context[Job]?.ensureActive()
+    return block()
+}
 
 /**
  * Clients should use [FcitxConnection] to run fcitx operations.
@@ -21,17 +24,18 @@ internal fun <T> runImmediatelyInContext(context: CoroutineContext, block: suspe
 interface FcitxConnection {
 
     /**
-     * Run an operation immediately
-     * The suspended [block] will be executed in caller's thread.
-     * Use this function only for non-blocking operations like
-     * accessing [FcitxAPI.eventFlow].
+     * Run an operation immediately.
+     * The [block] will be executed in caller's thread and cannot suspend.
+     * Use this function only for published, non-blocking state such as
+     * [FcitxImmediateState.eventFlow] and the volatile frontend caches.
      */
-    fun <T> runImmediately(block: suspend FcitxAPI.() -> T): T
+    fun <T> runImmediately(block: FcitxImmediateState.() -> T): T
 
     /**
      * Run an operation immediately if fcitx is at ready state.
      * Otherwise, caller will be suspended until fcitx is ready and operation is done.
-     * The suspended [block] will be executed in caller's thread.
+     * The [block] is not moved to a dedicated thread; [FcitxAPI] operations dispatch internally
+     * when they require the owner or maintenance context.
      * Client should use this function in most cases.
      */
     suspend fun <T> runOnReady(block: suspend FcitxAPI.() -> T): T

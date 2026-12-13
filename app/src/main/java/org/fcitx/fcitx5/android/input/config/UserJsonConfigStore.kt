@@ -84,8 +84,13 @@ object UserJsonConfigStore {
     ): JsonSnapshot<T>? {
         if (file == null || !file.exists()) return null
         return try {
-            val content = cleanJson(file.readText(), stripLineComments)
-            val decoded = parser.decodeFromString<T>(content)
+            val content = cleanJson(
+                timeP4ConfigWork("config.file_read", "json-config") { file.readText() },
+                stripLineComments
+            )
+            val decoded = timeP4ConfigWork("config.json_decode", "string") {
+                parser.decodeFromString<T>(content)
+            }
             lastFailure = null
             JsonSnapshot(decoded, file.lastModified(), file)
         } catch (exception: Exception) {
@@ -111,7 +116,9 @@ object UserJsonConfigStore {
     ): JsonSnapshot<T>? {
         if (json == null) return null
         return try {
-            val decoded = parser.decodeFromJsonElement<T>(json)
+            val decoded = timeP4ConfigWork("config.json_decode", "memory-element") {
+                parser.decodeFromJsonElement<T>(json)
+            }
             JsonSnapshot(decoded, System.nanoTime(), null)
         } catch (exception: Exception) {
             Timber.w(exception, "Failed to decode in-memory JSON config")
@@ -124,9 +131,16 @@ object UserJsonConfigStore {
     ): Result<JsonSnapshot<Map<String, List<String>>>?> = runCatching {
         val source = file?.takeIf { it.exists() }
             ?: return@runCatching null
-        val content = cleanJson(source.readText(), stripLineComments = true)
-        val json = parser.parseToJsonElement(content)
-        val jsonObject = parser.decodeFromJsonElement<JsonObject>(json)
+        val content = cleanJson(
+            timeP4ConfigWork("config.file_read", "fontset") { source.readText() },
+            stripLineComments = true
+        )
+        val json = timeP4ConfigWork("config.json_decode", "fontset-string") {
+            parser.parseToJsonElement(content)
+        }
+        val jsonObject = timeP4ConfigWork("config.json_decode", "fontset-element") {
+            parser.decodeFromJsonElement<JsonObject>(json)
+        }
         val parsed = jsonObject.toMap().mapNotNull { (key, value) ->
             val raw = when (value) {
                 is JsonPrimitive -> value.content

@@ -374,7 +374,8 @@ class HorizontalCandidateComponent :
             candidateIndexBadgePosition,
             candidateIndexBadgeContent,
         ) {
-            override fun onBindViewHolder(holder: CandidateViewHolder, position: Int) {
+            override fun onBindViewHolder(holder: CandidateViewHolder, position: Int) =
+                org.fcitx.fcitx5.android.utils.P4ViewTiming.spanLazy("candidate.bind", { "horizontal" }, { org.fcitx.fcitx5.android.utils.P4ViewTiming.viewId(holder.itemView) }) {
                 super.onBindViewHolder(holder, position)
                 holder.itemView.updateLayoutParams<FlexboxLayoutManager.LayoutParams> {
                     minWidth = layoutMinWidth
@@ -566,7 +567,7 @@ class HorizontalCandidateComponent :
     }
 
     override val view by lazy {
-        object : RecyclerView(context) {
+        object : org.fcitx.fcitx5.android.utils.P4TimingRecyclerView(context, "view.candidate_strip") {
             override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
                 super.onSizeChanged(w, h, oldw, oldh)
                 // A size change is also when a span-count preference change becomes visible, so

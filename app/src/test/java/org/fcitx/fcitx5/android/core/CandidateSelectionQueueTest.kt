@@ -51,7 +51,7 @@ class CandidateSelectionQueueTest {
             NativeTestShadow.delegate = CandidateSelectionNativeShadow()
             val waitingForReady = CompletableDeferred<Unit>()
             val connection = object : FcitxConnection {
-                override fun <T> runImmediately(block: suspend FcitxAPI.() -> T): T = runBlocking { block(backend) }
+                override fun <T> runImmediately(block: org.fcitx.fcitx5.android.core.FcitxImmediateState.() -> T): T = runBlocking { block(backend) }
                 override suspend fun <T> runOnReady(block: suspend FcitxAPI.() -> T): T {
                     waitingForReady.complete(Unit)
                     return registry.whenReady { block(backend) }

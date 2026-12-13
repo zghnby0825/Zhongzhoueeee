@@ -102,4 +102,37 @@ class RimeProfileImportTransactionTest {
         assertTrue(registeredTarget.isDirectory)
         assertTrue(File(registeredTarget, "default.yaml").isFile)
     }
+
+    @Test fun stageExtractsIntoPrivateStagingWithoutPublishingTheTarget() {
+        val (transaction, parent) = fixture(500)
+
+        val staging = transaction.stage()
+
+        assertEquals(File(parent, ".import-500.importing").canonicalFile, staging.canonicalFile)
+        assertEquals("schema_list: []\n", File(staging, "default.yaml").readText())
+        assertEquals("entries", File(staging, "custom.dict.yaml").readText())
+        assertFalse(transaction.target.exists())
+        assertFalse(File(parent, "import-500").exists())
+    }
+
+    @Test fun publishStagedMovesOnlyThePreviouslyExtractedDirectory() {
+        val (transaction, parent) = fixture(600)
+
+        transaction.stage()
+        val target = transaction.publishStaged()
+
+        assertEquals(transaction.target.canonicalFile, target.canonicalFile)
+        assertEquals("schema_list: []\n", File(target, "default.yaml").readText())
+        assertFalse(File(parent, ".import-600.importing").exists())
+    }
+
+    @Test fun abandonAfterStageRemovesStagingWithoutTouchingTheUnpublishedTarget() {
+        val (transaction, parent) = fixture(700)
+
+        transaction.stage()
+        transaction.recoverAfterFailure()
+
+        assertFalse(File(parent, ".import-700.importing").exists())
+        assertFalse(transaction.target.exists())
+    }
 }

@@ -62,7 +62,7 @@ class TextKeyboardLayoutProfilePickerActivity : SettingsUiActivity() {
             .setSingleChoiceItems(labels, selected) { dialog, which ->
                 val target = sortedProfiles.getOrNull(which) ?: return@setSingleChoiceItems
                 AppPrefs.getInstance().keyboard.textKeyboardLayoutProfile.setValue(target)
-                ConfigProviders.provider = ConfigProviders.provider
+                ConfigProviders.refreshConfigTargets()
                 toast(
                     getString(
                         R.string.text_keyboard_layout_file_select_summary,

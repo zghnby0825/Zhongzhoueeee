@@ -4,6 +4,7 @@ package org.fcitx.fcitx5.android.input.voice.js
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.input.action.ButtonAction
 import org.fcitx.fcitx5.android.input.action.JsAppButtonAction
+import org.fcitx.fcitx5.android.ui.main.settings.icon.getDefaultIconResForSlot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -31,6 +32,36 @@ class JsAppButtonBindingTest {
         val action = ButtonAction.fromId(id) as JsAppButtonAction
         assertEquals(R.drawable.ic_bilibili_24, action.defaultIcon)
         assertEquals("toolbar.js_app.bilibili_translate", action.iconSlot)
+    }
+
+    @Test fun bundledToolsUseDedicatedIconsOnlyForTheirExactPluginAndAppPair() {
+        for ((pluginId, appId, icon) in listOf(
+            Triple("js:zdic-foxy", "zdic_lookup", R.drawable.ic_zdic_24),
+            Triple("js:baidu-baike-foxy", "baidu_baike", R.drawable.ic_baidu_baike_24),
+            Triple("js:today-foxy", "today", R.drawable.ic_today_24),
+        )) {
+            val target = JsAppButtonBinding.Target(pluginId, appId)
+            val id = requireNotNull(JsAppButtonBinding.encode(pluginId, appId))
+            val action = ButtonAction.fromId(id) as JsAppButtonAction
+            val slot = "toolbar.js_app.$appId"
+            assertEquals(target, JsAppButtonBinding.decode(id))
+            assertEquals(icon, target.icon)
+            assertEquals(icon, action.defaultIcon)
+            assertEquals(slot, action.iconSlot)
+            assertEquals(icon, getDefaultIconResForSlot(slot))
+        }
+        for ((pluginId, appId) in listOf(
+            "js:other-plugin" to "zdic_lookup",
+            "js:other-plugin" to "baidu_baike",
+            "js:zdic-foxy" to "baidu_baike",
+            "js:baidu-baike-foxy" to "zdic_lookup",
+            "js:other-plugin" to "today",
+            "js:today-foxy" to "zdic_lookup",
+        )) {
+            val action = JsAppButtonAction(pluginId, appId)
+            assertEquals(R.drawable.ic_baseline_code_24, action.defaultIcon)
+            assertEquals("toolbar.js_tools", action.iconSlot)
+        }
     }
 
     @Test fun malformedOrUnnamespacedIdsCannotBecomeJsAppActions() {

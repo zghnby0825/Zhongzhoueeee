@@ -24,8 +24,9 @@ internal object JsVoiceHostPermissions {
     }
 
     fun revoke(pluginId: String) {
+        // Stop old source leases before clearing consent so an in-flight approval cannot restore it.
+        JsVoiceServices.invalidate()
         check(prefs().edit().remove(pluginId).commit())
-        JsVoiceServices.invalidate() // Revoke running service leases as well as future sends.
     }
 }
 

@@ -28,7 +28,7 @@ class JsAppContractTest {
 
     @Test fun bundledSlotsHaveNoDefaultHostsOrEndpointAddressesAndRetainSavedSettings() = runBlocking {
         val result = JsVoiceImporter.inspect(script, "zh-CN", emptySet()) as JsVoiceImportResult.Success
-        assertEquals("1.24.0-fx", result.meta.version)
+        assertEquals("1.25.0-fx", result.meta.version)
         assertTrue(result.meta.hosts.isEmpty())
         val fields = JsVoiceScript.describe(script, "zh-CN")
         val slots = listOf("deepseek", "openai", "qwen", "anthropic", "custom") + (1..20).map { "custom$it" }

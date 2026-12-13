@@ -103,7 +103,12 @@ class DirectRimeFrontendTest {
             val archive = File(context.filesDir, fixtureArchive)
             require(archive.canonicalFile.parentFile == context.filesDir.canonicalFile)
             check(directory.delete())
-            archive.inputStream().use { org.fcitx.directrime.ProfileArchive.extract(it, directory) }
+            // The frozen performance fixture includes its model and generated caches.
+            // This test-only budget matches the cadence probe; production imports keep
+            // ProfileArchive's default limit. Extraction happens before timed input.
+            archive.inputStream().use {
+                org.fcitx.directrime.ProfileArchive.extract(it, directory, maxBytes = 1024L * 1024 * 1024)
+            }
         } else {
             instrumentation.context.assets.list("smoke")!!.forEach { name ->
                 instrumentation.context.assets.open("smoke/$name").use { input -> File(directory, name).outputStream().use { input.copyTo(it) } }
@@ -1341,32 +1346,53 @@ end
             var generation = Long.MIN_VALUE
             var stableSince = SystemClock.uptimeMillis()
             await("The candidate menu needs a settled visible editor") {
-                val next = connection.runImmediately { inputSession }
-                if (next != generation) { generation = next; stableSince = SystemClock.uptimeMillis() }
-                inputView()?.service?.isInputViewShown == true && imm.isActive(editor) &&
-                    SystemClock.uptimeMillis() - stableSince >= 750
+                var settled = false
+                instrumentation.runOnMainSync {
+                    // Observe the active editor and its generation together: waiting for Main
+                    // must not combine an earlier TYPE_NULL binding with a later visible editor.
+                    val before = connection.runImmediately { inputSession }
+                    val service = inputView()?.service
+                    val editorReady = service?.isInputViewShown == true &&
+                        service.currentInputEditorInfo?.fieldId == editor.id &&
+                        service.currentInputEditorInfo?.inputType == editor.inputType &&
+                        activity!!.hasWindowFocus() && editor.hasFocus() && imm.isActive(editor)
+                    val next = connection.runImmediately { inputSession }
+                    val now = SystemClock.uptimeMillis()
+                    if (!editorReady || before != next || next != generation) {
+                        generation = next
+                        stableSince = now
+                    }
+                    settled = editorReady && before == next && now - stableSince >= 750
+                }
+                settled
             }
             connection.runOnReady { sendKey('n'); sendKey('i') }
-            var anchor: org.fcitx.fcitx5.android.input.keyboard.CustomGestureView? = null
-            await("Candidate view must bind the Chinese fixture") {
+            var menuGeneration = Long.MIN_VALUE
+            val field = org.fcitx.fcitx5.android.input.BaseInputView::class.java.getDeclaredField("displayedCandidateContext")
+                .apply { isAccessible = true }
+            await("Candidate view must bind the Chinese fixture from its current producer") {
+                var opened = false
                 instrumentation.runOnMainSync {
-                    anchor = inputView()?.let { view -> descendants(view)
+                    val view = inputView() ?: return@runOnMainSync
+                    val producerContext = requireNotNull(connection.runImmediately { candidateActionContext })
+                    // sendKey completes on the owner before Main necessarily collects its candidates.
+                    // A matching word alone may still belong to an earlier candidate publication.
+                    if (field.get(view) != producerContext) return@runOnMainSync
+                    val anchor = descendants(view)
                         .filterIsInstance<org.fcitx.fcitx5.android.input.keyboard.CustomGestureView>()
                         .firstOrNull { root -> descendants(root).filterIsInstance<android.widget.TextView>()
-                            .any { it.text.toString() == "你" } } }
+                            .any { it.text.toString() == "你" } } ?: return@runOnMainSync
+                    assertTrue("Candidate view must handle events", view.handleEvents)
+                    assertTrue("The original view must own the service", view.service.inputView === view)
+                    assertNotNull("The editor session must still be active", view.service.editorSession.capture())
+                    menuGeneration = connection.runImmediately { inputSession }
+                    assertEquals("Candidate preparation must not rebind the settled editor", generation, menuGeneration)
+                    assertEquals("Candidate producer must belong to the active editor", menuGeneration, producerContext.inputSession)
+                    assertEquals("Displayed candidates must keep their producer context", producerContext, field.get(view))
+                    view.showCandidateActionMenu(0, "你", anchor)
+                    opened = true
                 }
-                anchor != null
-            }
-            instrumentation.runOnMainSync {
-                val view = requireNotNull(inputView())
-                val field = org.fcitx.fcitx5.android.input.BaseInputView::class.java.getDeclaredField("displayedCandidateContext")
-                    .apply { isAccessible = true }
-                assertTrue("Candidate view must handle events", view.handleEvents)
-                assertTrue("The original view must own the service", view.service.inputView === view)
-                assertNotNull("The editor session must still be active", view.service.editorSession.capture())
-                assertEquals("Displayed candidates must keep their producer context",
-                    connection.runImmediately { candidateActionContext }, field.get(view))
-                view.showCandidateActionMenu(0, "你", requireNotNull(anchor))
+                opened
             }
             await("The current candidate action menu must be usable") { menuVisible() }
             delay(800)
@@ -1380,7 +1406,7 @@ end
                 assertTrue(flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE != 0)
                 assertEquals(0, flags and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
             }
-            assertEquals("Candidate actions must not rebind the editor", generation,
+            assertEquals("Candidate actions must not rebind the editor", menuGeneration,
                 connection.runImmediately { inputSession })
             shell("screencap -p /data/local/tmp/candidate-menu-current.png")
             instrumentation.runOnMainSync {
@@ -1406,20 +1432,15 @@ end
         val prefs = AppPrefs.getInstance()
         val oldFloating = prefs.candidates.mode.getValue()
         val oldLayout = prefs.keyboard.textKeyboardLayoutProfile.getValue()
+        val fixtureText = "1237" // Synthetic text shared by the four editor types.
         val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as InputMethodManager
         var activity: RimeImportActivity? = null
         fun descendants(view: View): Sequence<View> = sequence {
             yield(view)
             if (view is ViewGroup) for (i in 0 until view.childCount) yieldAll(descendants(view.getChildAt(i)))
         }
-        fun inputView(): InputView? {
-            var result: InputView? = null
-            instrumentation.runOnMainSync {
-                result = WindowInspector.getGlobalWindowViews().asSequence()
-                    .flatMap(::descendants).filterIsInstance<InputView>().firstOrNull { it.isShown }
-            }
-            return result
-        }
+        fun shownInputView() = WindowInspector.getGlobalWindowViews().asSequence().flatMap(::descendants)
+            .filterIsInstance<InputView>().firstOrNull { it.isShown }
         fun menuChoice(): RadioButton? {
             var result: RadioButton? = null
             instrumentation.runOnMainSync {
@@ -1449,7 +1470,7 @@ end
                 }
                 instrumentation.runOnMainSync {
                     editor.inputType = type
-                    editor.setText("1237") // Disposable fixture, never a user's password.
+                    editor.setText(fixtureText)
                     editor.setSelection(editor.length())
                     editor.requestFocus()
                 }
@@ -1477,36 +1498,46 @@ end
                     try { assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true)) }
                     finally { event.recycle() }
                 }
-                instrumentation.runOnMainSync { imm.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT) }
+                // setInputType can request a connection with the previous round's text and selection.
+                // Bind after the real focus gesture and final cursor, before exercising the menu.
+                val previousGeneration = connection.runImmediately { inputSession }
+                instrumentation.runOnMainSync {
+                    editor.setSelection(editor.length())
+                    imm.restartInput(editor)
+                    imm.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
+                }
                 var generation = Long.MIN_VALUE
                 var stableSince = SystemClock.uptimeMillis()
                 var editorState = ""
+                var settledView: InputView? = null
                 try {
                     await("Password editor $type must own a settled, visible IME") {
-                        val next = connection.runImmediately { inputSession }
-                        if (next != generation) { generation = next; stableSince = SystemClock.uptimeMillis() }
-                        var ready = false
                         instrumentation.runOnMainSync {
-                            ready = host.hasWindowFocus() && editor.hasFocus() && imm.isActive(editor)
-                            val views = WindowInspector.getGlobalWindowViews().asSequence().flatMap(::descendants)
-                                .filterIsInstance<InputView>().map {
-                                    "shown=${it.isShown},imeShown=${it.service.isInputViewShown},type=${it.service.currentInputEditorInfo?.inputType}"
-                                }.toList()
-                            editorState = "window=${host.hasWindowFocus()},focus=${editor.hasFocus()},active=${imm.isActive(editor)},views=$views"
+                            val view = shownInputView()
+                            val info = view?.service?.currentInputEditorInfo
+                            val visible = view?.service?.isInputViewShown == true
+                            val focused = host.hasWindowFocus() && editor.hasFocus() && imm.isActive(editor)
+                            val next = connection.runImmediately { inputSession }
+                            val bound = focused && visible && next != previousGeneration && info != null &&
+                                info.packageName == host.packageName && info.fieldId == editor.id && info.inputType == type &&
+                                info.initialSelStart == fixtureText.length && info.initialSelEnd == fixtureText.length
+                            val now = SystemClock.uptimeMillis()
+                            if (!bound || generation != next) stableSince = now
+                            generation = next
+                            editorState = "focused=$focused,visible=$visible,generation=$next,type=${info?.inputType}," +
+                                "field=${info?.fieldId},selection=[${info?.initialSelStart},${info?.initialSelEnd}]"
+                            if (focused && !visible) imm.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
+                            if (bound && now - stableSince >= 750) settledView = view
                         }
-                        val visible = inputView()?.service?.isInputViewShown == true
-                        if (ready && !visible)
-                            instrumentation.runOnMainSync { imm.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT) }
-                        ready && visible &&
-                            SystemClock.uptimeMillis() - stableSince >= 750
+                        settledView != null
                     }
                 } catch (failure: AssertionError) {
                     shell("screencap -p /data/local/tmp/schema-editor-$type-failure.png")
                     throw AssertionError("${failure.message}; $editorState; ime=${shell("settings get secure default_input_method")}", failure)
                 }
-                val service = inputView()!!.service
+                val service = requireNotNull(settledView).service
                 val secondSchemaAction = connection.runImmediately {
-                    SubModeManager.resolveSchemaMenuEntries(statusArea()).first { it.first == "第二方案" }.second
+                    SubModeManager.resolveSchemaMenuEntries(statusAreaActionsCached).first { it.first == "第二方案" }.second
                 }
                 var focusLosses = 0
                 val listener = ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (!focused) focusLosses++ }
@@ -1519,7 +1550,7 @@ end
                             assertTrue(editor.hasFocus())
                             assertEquals("The tested editor type must reach the IME", type, service.currentInputEditorInfo.inputType)
                             assertTrue("Menu must keep the keyboard visible", service.isInputViewShown)
-                            assertEquals("Opening a menu must not change editor text", "1237", editor.text.toString())
+                            assertEquals("Opening a menu must not change editor text", fixtureText, editor.text.toString())
                         }
                         assertEquals("Opening/closing menus must not rebind the editor", generation,
                             connection.runImmediately { inputSession })
@@ -1534,7 +1565,7 @@ end
                         val choice = menuChoice()
                         assertNotNull("Schema menu disappeared after showing", choice)
                         val secondSelected = connection.runImmediately {
-                            SubModeManager.resolveSelectedSchemaAction(statusArea()) == secondSchemaAction
+                            SubModeManager.resolveSelectedSchemaAction(statusAreaActionsCached) == secondSchemaAction
                         }
                         instrumentation.runOnMainSync {
                             assertEquals("Menu selection must use the engine schema, including password mode",
@@ -1565,7 +1596,7 @@ end
                     }
                     await("Touch must activate the selected schema and dismiss its menu") {
                         menuChoice() == null && connection.runImmediately {
-                            SubModeManager.resolveSelectedSchemaAction(statusArea()) == secondSchemaAction
+                            SubModeManager.resolveSelectedSchemaAction(statusAreaActionsCached) == secondSchemaAction
                         }
                     }
                     assertEquals("Password editors must retain direct-input presentation",
@@ -1626,7 +1657,9 @@ end
             }
             shell("input keyevent KEYCODE_BACK")
             await("Back must hide the keyboard normally when no menu is open") {
-                inputView()?.service?.isInputViewShown != true
+                var visible = false
+                instrumentation.runOnMainSync { visible = shownInputView()?.service?.isInputViewShown == true }
+                !visible
             }
         } finally {
             activity?.let { instrumentation.runOnMainSync { it.finish() } }
@@ -1658,6 +1691,7 @@ end
         var restoreHintPresentationCallback: (() -> Unit)? = null
         val hintPanels = java.util.concurrent.ConcurrentLinkedQueue<org.json.JSONObject>()
         var hintEvents: Job? = null
+        val observedServices = linkedSetOf<org.fcitx.fcitx5.android.input.FcitxInputMethodService>()
         data class AndroidBinding(val service: org.fcitx.fcitx5.android.input.FcitxInputMethodService, val generation: Int)
         // isActive(editor) changes in the client before the IME receives onStartInput.
         // Observe that actual Android callback, without waiting for native readiness.
@@ -1667,8 +1701,8 @@ end
             var binding: AndroidBinding? = null
             instrumentation.runOnMainSync {
                 fun find(view: View) {
-                    if (binding != null || !view.isShown) return
-                    if (view is InputView) {
+                    if (view is InputView) observedServices += view.service
+                    if (binding == null && view.isShown && view is InputView) {
                         val service = view.service
                         val info = service.currentInputEditorInfo
                         if (service.isInputViewShown && service.editorSession.capture()?.isCurrent() == true &&
@@ -1745,17 +1779,21 @@ end
                 return result
             }
             val touchTrace = org.json.JSONArray()
-            fun tap(text: String, pressMs: Long = 50) {
+            fun tapFirstStable(labels: List<String>, pressMs: Long = 50): String {
                 // Target validity is orthogonal to native readiness: the IME window can
                 // still be animating after Android binding. Never inject at a moving key position.
+                var selected: String? = null
                 var bounds: Rect? = null
                 var stable = 0
-                await("Original keyboard did not settle key '$text'") {
-                    val next = key(text)
-                    stable = if (next != null && next == bounds) stable + 1 else 0
-                    bounds = next
+                await("Original keyboard did not settle key " + labels.joinToString(" or ")) {
+                    // A missing label during layout does not prove its alias is present.
+                    val next = labels.firstNotNullOfOrNull { label -> key(label)?.let { label to it } }
+                    stable = if (next != null && next.first == selected && next.second == bounds) stable + 1 else 0
+                    selected = next?.first
+                    bounds = next?.second
                     stable >= 5
                 }
+                val text = requireNotNull(selected)
                 val target = bounds!!
                 val trace = if (immediate) org.json.JSONObject().apply {
                     put("key", text); put("bounds", target.toShortString())
@@ -1782,7 +1820,9 @@ end
                 SystemClock.sleep(pressMs)
                 inject(MotionEvent.ACTION_UP)
                 instrumentation.waitForIdleSync()
+                return text
             }
+            fun tap(text: String, pressMs: Long = 50) { tapFirstStable(listOf(text), pressMs) }
             fun expectPreedit(expected: String) {
                 try { await("Touch keys did not produce '$expected'") {
                     connection.runImmediately { inputPanelCached.preedit.toString() } == expected
@@ -1818,8 +1858,7 @@ end
             }
             if (punctuation) {
                 await("Punctuation test must bind its actual editor") { androidBinding(editor) != null }
-                val symbolLabel = if (key(".") != null) "." else "。"
-                tap(symbolLabel)
+                val symbolLabel = tapFirstStable(listOf(".", "。"))
                 await("The SymbolKey must let Rime convert period to Chinese punctuation") {
                     var text = ""
                     instrumentation.runOnMainSync { text = editor.text.toString() }
@@ -2106,6 +2145,7 @@ end
                 maps.contains("libFcitx5Utils.so") || maps.contains("libFcitx5Config.so") ||
                 maps.contains("libnative-lib.so") || maps.contains("librime.so"))
         } finally {
+            androidBinding() // Include any still-attached service before finishing the editor.
             hintEvents?.cancelAndJoin()
             instrumentation.runOnMainSync {
                 restoreHintPresentationCallback?.invoke()
@@ -2124,6 +2164,28 @@ end
             }
             if (previous.isNotBlank() && previous != "null") shell("ime set $previous")
             if (!enabled) shell("ime disable $component")
+            activity?.let { opened ->
+                await("The keyboard test activity must reach onDestroy") {
+                    var destroyed = false
+                    instrumentation.runOnMainSync { destroyed = opened.isDestroyed }
+                    destroyed
+                }
+                if (previous.isNotBlank() && previous != "null" && previous != component) {
+                    assertTrue("The keyboard scenario must observe its IME service", observedServices.isNotEmpty())
+                    // ime set returns before onFinishInput/onDestroy. Late callbacks would
+                    // invalidate the next API-only test's binding during native maintenance.
+                    await("The previous keyboard service must finish teardown before the next test") {
+                        var destroyed = false
+                        instrumentation.runOnMainSync {
+                            destroyed = observedServices.all {
+                                it.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.DESTROYED
+                            }
+                        }
+                        destroyed
+                    }
+                }
+            }
+            instrumentation.waitForIdleSync()
         }
     }
     @Test fun profileImportSelectionAndMigration(): Unit = runBlocking {

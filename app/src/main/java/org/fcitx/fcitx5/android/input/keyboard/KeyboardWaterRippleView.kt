@@ -44,8 +44,11 @@ class KeyboardWaterRippleView @JvmOverloads constructor(
         val top: Float,
         val right: Float,
         val bottom: Float,
+        val pivotX: Float,
+        val pivotY: Float,
         val cornerRadius: Float,
-        val roundRect: Boolean
+        val roundRect: Boolean,
+        val keyView: KeyView?
     )
 
     private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -198,6 +201,8 @@ class KeyboardWaterRippleView @JvmOverloads constructor(
             val r = left + view.width - insetH
             val b = top + view.height - insetV
             if (r <= l || b <= t) return@forEach
+            val pivotX = left + view.width * 0.5f
+            val pivotY = top + view.height * 0.5f
 
             val keyView = view as? KeyView
             if (keyView != null) {
@@ -206,11 +211,11 @@ class KeyboardWaterRippleView @JvmOverloads constructor(
                 val maskHeight = (b - t).toInt().coerceAtLeast(1)
                 val corner = keyView.blurClipRadius(maskWidth, maskHeight)
                 occluderSnapshots.add(
-                    OccluderSnapshot(l, t, r, b, corner, roundRect = true)
+                    OccluderSnapshot(l, t, r, b, pivotX, pivotY, corner, roundRect = true, keyView = keyView)
                 )
             } else {
                 occluderSnapshots.add(
-                    OccluderSnapshot(l, t, r, b, 0f, roundRect = false)
+                    OccluderSnapshot(l, t, r, b, pivotX, pivotY, 0f, roundRect = false, keyView = null)
                 )
             }
         }
@@ -279,18 +284,13 @@ class KeyboardWaterRippleView @JvmOverloads constructor(
             rebuildOccluderSnapshots()
         }
         occluderSnapshots.forEach { snapshot ->
-            if (snapshot.roundRect) {
-                canvas.drawRoundRect(
-                    snapshot.left,
-                    snapshot.top,
-                    snapshot.right,
-                    snapshot.bottom,
-                    snapshot.cornerRadius,
-                    snapshot.cornerRadius,
-                    clearPaint
-                )
+            val jelly = snapshot.keyView?.activeJellyEffect
+            if (jelly != null) {
+                jelly.transformAt(canvas, snapshot.pivotX, snapshot.pivotY) { c ->
+                    drawOccluder(c, snapshot)
+                }
             } else {
-                canvas.drawRect(snapshot.left, snapshot.top, snapshot.right, snapshot.bottom, clearPaint)
+                drawOccluder(canvas, snapshot)
             }
         }
 
@@ -298,6 +298,22 @@ class KeyboardWaterRippleView @JvmOverloads constructor(
 
         if (ripples.isNotEmpty()) {
             scheduleFrame()
+        }
+    }
+
+    private fun drawOccluder(canvas: Canvas, snapshot: OccluderSnapshot) {
+        if (snapshot.roundRect) {
+            canvas.drawRoundRect(
+                snapshot.left,
+                snapshot.top,
+                snapshot.right,
+                snapshot.bottom,
+                snapshot.cornerRadius,
+                snapshot.cornerRadius,
+                clearPaint
+            )
+        } else {
+            canvas.drawRect(snapshot.left, snapshot.top, snapshot.right, snapshot.bottom, clearPaint)
         }
     }
 

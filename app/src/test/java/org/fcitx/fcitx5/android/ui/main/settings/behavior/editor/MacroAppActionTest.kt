@@ -88,7 +88,7 @@ class MacroAppActionTest {
 
     @Test fun newlyOfferedActionsResolveThroughTheKeyboardExecutor() {
         val pickerIds = MacroEditorDialogFragment.APP_ACTION_IDS.toSet()
-        val addedIds = listOf("settings_input_stats", "voice_input", "ai_assistant", "split_keyboard",
+        val addedIds = listOf("settings_input_stats", "voice_input", "ai_assistant", "text_processing", "split_keyboard",
             "theme_toggle", "random_theme", "text_keyboard_layout_profiles", "settings_js_plugins",
             "settings_scheme_updates", "settings_data_backup")
         addedIds.forEach { id ->
@@ -100,7 +100,7 @@ class MacroAppActionTest {
     @Test fun pageActionsCanLaunchTheirDestinationsFromTheInputMethodService() {
         val service = Robolectric.buildService(FcitxInputMethodService::class.java).get()
         val engine = object : FcitxConnection {
-            override fun <T> runImmediately(block: suspend FcitxAPI.() -> T): T = error("Navigation must not read the engine")
+            override fun <T> runImmediately(block: org.fcitx.fcitx5.android.core.FcitxImmediateState.() -> T): T = error("Navigation must not read the engine")
             override suspend fun <T> runOnReady(block: suspend FcitxAPI.() -> T): T = error("Navigation must not wait for the engine")
             override fun runIfReady(block: suspend FcitxAPI.() -> Unit) = error("Navigation must not mutate the engine")
             override val lifecycleScope: CoroutineScope get() = error("Navigation must not start an engine task")

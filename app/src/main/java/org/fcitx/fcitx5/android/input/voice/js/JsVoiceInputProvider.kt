@@ -4,8 +4,6 @@ package org.fcitx.fcitx5.android.input.voice.js
 import android.os.Bundle
 import android.util.Base64
 import com.dokar.quickjs.QuickJs
-import com.dokar.quickjs.binding.function
-import com.dokar.quickjs.binding.asyncFunction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -409,39 +407,40 @@ internal object JsVoiceStubNatives {
     fun install(js: QuickJs, locale: String, session: JsHostSession = JsHostSession.DESCRIBE) {
         val binary = JsVoiceBinary()
         fun decode(value: String) = binary.decode(value)
-        js.function("__n_hostSession") { session.wireName }
-        js.function("__n_locale") { locale }
-        js.function("__n_wsAuthorize") { throw IllegalStateException("network is not available here") }
-        js.function("__n_wsConnect") { throw IllegalStateException("network is not available here") }
-        js.function("__n_wsWaitOpen") { null }
-        js.function("__n_wsSend") { null }
-        js.function("__n_wsSendBinary") { null }
-        js.function("__n_wsSendGzipFrame") { null }
-        js.function("__n_wsClose") { null }
-        js.function("__n_httpPost") { throw IllegalStateException("network is not available here") }
-        js.function("__n_appSleep") { throw IllegalStateException("App delay is not available here") }
+        js.hostFunction("__n_hostSession") { session.wireName }
+        js.hostFunction("__n_locale") { locale }
+        js.hostFunction("__n_wsAuthorize") { throw IllegalStateException("network is not available here") }
+        js.hostFunction("__n_wsConnect") { throw IllegalStateException("network is not available here") }
+        js.hostFunction("__n_wsWaitOpen") { null }
+        js.hostFunction("__n_wsSend") { null }
+        js.hostFunction("__n_wsSendWithSecret") { throw IllegalStateException("network is not available here") }
+        js.hostFunction("__n_wsSendBinary") { null }
+        js.hostFunction("__n_wsSendGzipFrame") { null }
+        js.hostFunction("__n_wsClose") { null }
+        js.hostFunction("__n_httpPost") { throw IllegalStateException("network is not available here") }
+        js.hostFunction("__n_appSleep") { throw IllegalStateException("App delay is not available here") }
         // 服务目录在设置页与 describe 会话里同样要能读：ui.serviceSelect 的渲染依赖它。
-        js.function("__n_servicesCatalog") { "[]" }
-        js.function("__n_serviceCall") { throw IllegalStateException("Service calls are not available here") }
-        js.function("__n_hmacSha1Base64") { throw IllegalStateException("signing is not available here") }
-        js.function("__n_concatBase64") { args -> binary.concatenate(text(args, 0)) }
-        js.function("__n_wavBase64") { args ->
+        js.hostFunction("__n_servicesCatalog") { "[]" }
+        js.hostFunction("__n_serviceCall") { throw IllegalStateException("Service calls are not available here") }
+        js.hostFunction("__n_hmacSha1Base64") { throw IllegalStateException("signing is not available here") }
+        js.hostFunction("__n_concatBase64") { args -> binary.concatenate(text(args, 0)) }
+        js.hostFunction("__n_wavBase64") { args ->
             encode(JsVoiceHelpers.wavBytes(decode(text(args, 0)), text(args, 1).toInt()))
         }
-        js.function("__n_utf8Base64") { args -> binary.encodeUtf8(text(args, 0)) }
-        js.function("__n_base64Utf8") { args -> String(decode(text(args, 0)), Charsets.UTF_8) }
-        js.function("__n_byteLength") { args -> decode(text(args, 0)).size }
-        js.function("__n_sliceBase64") { args ->
+        js.hostFunction("__n_utf8Base64") { args -> binary.encodeUtf8(text(args, 0)) }
+        js.hostFunction("__n_base64Utf8") { args -> String(decode(text(args, 0)), Charsets.UTF_8) }
+        js.hostFunction("__n_byteLength") { args -> decode(text(args, 0)).size }
+        js.hostFunction("__n_sliceBase64") { args ->
             val data = decode(text(args, 0))
             val offset = text(args, 1).toInt().coerceIn(0, data.size)
             val length = text(args, 2).toInt().coerceIn(0, data.size - offset)
             encode(data.copyOfRange(offset, offset + length))
         }
-        js.function("__n_readUInt8") { args -> decode(text(args, 0))[text(args, 1).toInt()].toInt() and 0xff }
-        js.function("__n_readInt32BE") { args ->
+        js.hostFunction("__n_readUInt8") { args -> decode(text(args, 0))[text(args, 1).toInt()].toInt() and 0xff }
+        js.hostFunction("__n_readInt32BE") { args ->
             JsVoiceHelpers.readInt32BE(decode(text(args, 0)), text(args, 1).toInt())
         }
-        js.function("__n_gunzipUtf8") { args -> String(JsVoiceHelpers.gunzip(decode(text(args, 0))), Charsets.UTF_8) }
+        js.hostFunction("__n_gunzipUtf8") { args -> String(JsVoiceHelpers.gunzip(decode(text(args, 0))), Charsets.UTF_8) }
     }
 
     private fun text(args: Array<Any?>, index: Int): String = args.getOrNull(index)?.toString().orEmpty()
@@ -483,6 +482,7 @@ internal class JsVoiceNet(
         http = http,
         authorizeUrl = { policy.checkUrl(it) },
         authorizeSend = { policy.requireApproval() },
+        secret = secretFor,
         headers = { secretField, authHeader, authPrefix, headersJson ->
             JsVoiceHeaders.build(
                 secretField = secretField,
@@ -503,20 +503,20 @@ internal class JsVoiceNet(
     )
 
     fun install(js: QuickJs, locale: String, services: JsVoiceServiceBinding? = null) {
-        js.function("__n_hostSession") { JsHostSession.VOICE.wireName }
-        js.function("__n_locale") { _ -> locale }
-        js.function("__n_servicesCatalog") { services?.catalogJson() ?: "[]" }
-        js.asyncFunction("__n_serviceCall") { args ->
+        js.hostFunction("__n_hostSession") { JsHostSession.VOICE.wireName }
+        js.hostFunction("__n_locale") { _ -> locale }
+        js.hostFunction("__n_servicesCatalog") { services?.catalogJson() ?: "[]" }
+        js.hostAsyncFunction("__n_serviceCall") { args ->
             services?.call(text(args, 0), text(args, 1), text(args, 2), text(args, 3))
                 ?: throw IllegalStateException("Service calls are not available here")
         }
-        js.function("__n_hmacSha1Base64") { args ->
+        js.hostFunction("__n_hmacSha1Base64") { args ->
             policy.requireApproval()
             encode(JsVoiceCrypto.hmacSha1(text(args, 0), text(args, 1), secretFor))
         }
-        js.asyncFunction("__n_wsAuthorize") { args -> policy.authorize(text(args, 0)) }
+        js.hostAsyncFunction("__n_wsAuthorize") { args -> policy.authorize(text(args, 0)) }
         ws.install(js)
-        js.asyncFunction("__n_httpPost") { args ->
+        js.hostAsyncFunction("__n_httpPost") { args ->
             post(
                 url = text(args, 0),
                 secretField = text(args, 1),
@@ -524,22 +524,22 @@ internal class JsVoiceNet(
                 headersJson = text(args, 3),
             )
         }
-        js.function("__n_concatBase64") { args -> binary.concatenate(text(args, 0)) }
-        js.function("__n_wavBase64") { args ->
+        js.hostFunction("__n_concatBase64") { args -> binary.concatenate(text(args, 0)) }
+        js.hostFunction("__n_wavBase64") { args ->
             encode(JsVoiceHelpers.wavBytes(bytes(args, 0), text(args, 1).toInt()))
         }
-        js.function("__n_utf8Base64") { args -> binary.encodeUtf8(text(args, 0)) }
-        js.function("__n_base64Utf8") { args -> String(bytes(args, 0), Charsets.UTF_8) }
-        js.function("__n_byteLength") { args -> bytes(args, 0).size }
-        js.function("__n_sliceBase64") { args ->
+        js.hostFunction("__n_utf8Base64") { args -> binary.encodeUtf8(text(args, 0)) }
+        js.hostFunction("__n_base64Utf8") { args -> String(bytes(args, 0), Charsets.UTF_8) }
+        js.hostFunction("__n_byteLength") { args -> bytes(args, 0).size }
+        js.hostFunction("__n_sliceBase64") { args ->
             val data = bytes(args, 0)
             val offset = text(args, 1).toInt().coerceIn(0, data.size)
             val length = text(args, 2).toInt().coerceIn(0, data.size - offset)
             encode(data.copyOfRange(offset, offset + length))
         }
-        js.function("__n_readUInt8") { args -> bytes(args, 0)[text(args, 1).toInt()].toInt() and 0xff }
-        js.function("__n_readInt32BE") { args -> JsVoiceHelpers.readInt32BE(bytes(args, 0), text(args, 1).toInt()) }
-        js.function("__n_gunzipUtf8") { args -> String(JsVoiceHelpers.gunzip(bytes(args, 0)), Charsets.UTF_8) }
+        js.hostFunction("__n_readUInt8") { args -> bytes(args, 0)[text(args, 1).toInt()].toInt() and 0xff }
+        js.hostFunction("__n_readInt32BE") { args -> JsVoiceHelpers.readInt32BE(bytes(args, 0), text(args, 1).toInt()) }
+        js.hostFunction("__n_gunzipUtf8") { args -> String(JsVoiceHelpers.gunzip(bytes(args, 0)), Charsets.UTF_8) }
     }
 
     private suspend fun post(url: String, secretField: String, body: String, headersJson: String): String {

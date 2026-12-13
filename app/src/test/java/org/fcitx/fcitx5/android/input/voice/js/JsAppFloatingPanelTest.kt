@@ -354,6 +354,101 @@ class JsAppFloatingPanelTest {
         assertAboveKeyboard(dialog, keyboard)
     }
 
+    @Test fun blankPanelTouchesDoNotOpenDropdownsAndEachSelectorKeepsItsOwnHitBounds() = withPanel { dialog, _, _ ->
+        dialog.render(Json.parseToJsonElement("""{"maxWidth":340,"maxHeight":360,"layout":{"type":"column","children":[
+            {"type":"select","id":"first","label":"用途","height":36,"value":"A","options":["A","B"]},
+            {"type":"spacer","id":"blank","height":40},
+            {"type":"select","id":"second","label":"服务","height":36,"value":"C","options":["C","D"]},
+            {"type":"input","id":"input","value":"草稿","height":48}]}}""").jsonObject)
+        shadowOf(Looper.getMainLooper()).idle()
+        val root = dialog.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        val selectors = descendants(root).filterIsInstance<MaterialAutoCompleteTextView>()
+        val blank = descendants(root).single { it.tag == "blank" }
+        fun tap(x: Float, y: Float) {
+            val now = android.os.SystemClock.uptimeMillis()
+            for ((index, action) in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP).withIndex()) {
+                val event = MotionEvent.obtain(now, now + index * 20L, action, x, y, 0)
+                root.dispatchTouchEvent(event)
+                event.recycle()
+            }
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        fun tapViewAt(view: View, x: Float, y: Float) {
+            val origin = IntArray(2).also(root::getLocationOnScreen)
+            val location = IntArray(2).also(view::getLocationOnScreen)
+            tap(location[0] - origin[0] + x, location[1] - origin[1] + y)
+        }
+        tap(2f, 2f)
+        assertTrue("Panel padding must not open a selector", selectors.none { it.isPopupShowing })
+        tapViewAt(blank, blank.width / 2f, blank.height / 2f)
+        assertTrue("A blank spacer must not open a selector", selectors.none { it.isPopupShowing })
+        for (select in selectors) {
+            tapViewAt(select, select.width * 0.75f, select.height / 2f)
+            assertTrue("Tapping a selector must open its own options", select.isPopupShowing)
+            assertTrue("The other selector must stay closed", selectors.filter { it !== select }.none { it.isPopupShowing })
+            select.dismissDropDown()
+            shadowOf(Looper.getMainLooper()).idle()
+            tapViewAt(blank, blank.width / 2f, blank.height / 2f)
+            assertTrue("A blank tap must not reopen the previous selector", selectors.none { it.isPopupShowing })
+        }
+    }
+
+    @Test fun blankHeaderAndFixedActionRowTouchesDoNotOpenBodyDropdownsOrChangeEditor() = withPanel {
+            dialog, service, _ ->
+        val form = Json.parseToJsonElement("""{"maxWidth":340,"maxHeight":360,"layout":{"type":"column","children":[
+            {"type":"header","children":[
+                {"type":"text","text":"插件标题","bold":true,"weight":1},
+                {"type":"button","id":"close","label":"关闭"}]},
+            {"type":"select","id":"purpose","label":"用途","value":"A","options":["A","B"]},
+            {"type":"input","id":"input","value":"保留选区"},
+            {"type":"actions","children":[{"type":"button","id":"send","label":"发送"}]}]}}""")
+            .jsonObject
+        dialog.render(form)
+        dialog.show()
+        shadowOf(Looper.getMainLooper()).idle()
+        val root = dialog.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        val select = descendants(root).filterIsInstance<MaterialAutoCompleteTextView>().single()
+        val header = descendants(root).single { it is JsAppHeaderRow }
+        val actions = descendants(root).single { it is JsAppActionRow }
+        val send = descendants(root).filterIsInstance<com.google.android.material.button.MaterialButton>()
+            .single { it.text == "发送" }
+        assertTrue(header.width > 0 && actions.width > 0)
+        assertTrue(send.left > 0)
+        val editor = descendants(root).filterIsInstance<EditText>().single { it !is MaterialAutoCompleteTextView }
+        editor.requestFocus()
+        editor.setSelection(1, 3)
+        fun tap(view: View, x: Float, y: Float) {
+            val location = IntArray(2).also(view::getLocationOnScreen)
+            val origin = IntArray(2).also(root::getLocationOnScreen)
+            val px = location[0] - origin[0] + x
+            val py = location[1] - origin[1] + y
+            val now = android.os.SystemClock.uptimeMillis()
+            for ((index, action) in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP).withIndex()) {
+                val event = MotionEvent.obtain(now, now + index * 20L, action, px, py, 0)
+                root.dispatchTouchEvent(event)
+                event.recycle()
+            }
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        select.performClick()
+        assertTrue(select.isPopupShowing)
+        select.dismissDropDown()
+        shadowOf(Looper.getMainLooper()).idle()
+        val activeEditor = service.jsAppInputConnection
+        tap(header, header.width / 2f, header.height / 2f)
+        assertTrue("Blank title taps must retain editor focus", editor.hasFocus())
+        assertEquals(1, editor.selectionStart)
+        assertEquals(3, editor.selectionEnd)
+        assertFalse("A blank title row must not activate a body selector", select.isPopupShowing)
+        assertSame("Blank title taps must retain the panel editor connection", activeEditor, service.jsAppInputConnection)
+        tap(actions, (send.left / 2f), actions.height / 2f)
+        assertTrue("Blank footer taps must retain editor focus", editor.hasFocus())
+        assertEquals(1, editor.selectionStart)
+        assertEquals(3, editor.selectionEnd)
+        assertFalse("Blank fixed-action space must not activate a body selector", select.isPopupShowing)
+        assertSame("Blank footer taps must retain the panel editor connection", activeEditor, service.jsAppInputConnection)
+    }
+
     @Test fun longPermissionTextScrollsWithoutDraggingThePanel() = withPanel(650) { dialog, _, keyboard ->
         runBlocking {
             val approved = async(start = CoroutineStart.UNDISPATCHED) {
@@ -381,6 +476,225 @@ class JsAppFloatingPanelTest {
             assertAboveKeyboard(dialog, keyboard)
             dialog.dismiss()
             assertFalse(approved.await())
+        }
+    }
+
+    @Test fun bundledLookupResultsKeepFullTextAndStableNestedScrollBounds() = withPanel(550) { dialog, _, keyboard ->
+        runBlocking {
+            for (app in FoxyLookupFixtures.apps) {
+                FoxyLookupHarness(app, selection = app.word).use { harness ->
+                    val result = harness.invoke("open")
+                    if (app.appId == "zdic_lookup") {
+                        val definitions = FoxyLookupFixtures.nodes(result).filter { it.text("type") == "text" }
+                        assertEquals(80, definitions.count { it.text("text").startsWith("pinyin-") })
+                        assertEquals(80, definitions.count { it.text("text").substringBefore('.').toIntOrNull() != null })
+                        assertTrue("The actual maximum-sized dictionary output must exceed the old host cap",
+                            FoxyLookupFixtures.nodes(result).size > 128)
+                    }
+                    dialog.render(result)
+                    settleFrames()
+                    val root = panelRoot(dialog)
+                    val (outer, inner) = lookupScrolls(root)
+                    val expected = if (app.appId == "zdic_lookup") "1. " + FoxyLookupFixtures.definition
+                        else FoxyLookupFixtures.abstractText
+                    assertTrue(expected.length > 400)
+                    assertTrue(descendants(inner).filterIsInstance<TextView>().any { it.text.toString() == expected })
+                    assertTrue("The explicit result scroll must have a usable viewport: ${scrollDiagnostics(root)}", inner.height > 1)
+                    assertTrue(inner.canScrollVertically(1))
+                    assertFalse("Fixed results must not also scroll their title", outer.scrollGesturesEnabled)
+                    val title = descendants(root).filterIsInstance<JsAppPanelTitle>().single()
+                    val close = requireNotNull(root.findViewWithTag<View>("close"))
+                    assertInside(root, title)
+                    assertInside(root, close)
+                    val originalHeight = inner.height
+                    val originalLimit = inner.maximumHeight
+                    val originalBounds = screenBounds(dialog)
+                    repeat(4) {
+                        assertFalse("Repeated bounds must not change the window", ReflectionHelpers.callInstanceMethod<Boolean>(dialog, "applyBounds"))
+                        settleFrames()
+                        assertEquals(originalLimit, inner.maximumHeight)
+                        assertEquals(originalHeight, inner.height)
+                        assertTrue("Measurement probes must never leave a one-pixel scroll", inner.height > 1)
+                        assertEquals(originalBounds, screenBounds(dialog))
+                    }
+                    var layouts = 0
+                    val listener = android.view.ViewTreeObserver.OnGlobalLayoutListener { layouts++ }
+                    root.viewTreeObserver.addOnGlobalLayoutListener(listener)
+                    try {
+                        settleFrames()
+                        val settled = layouts
+                        settleFrames()
+                        assertEquals("Stable pre-draw bounds must stop scheduling layouts", settled, layouts)
+                    } finally { root.viewTreeObserver.removeOnGlobalLayoutListener(listener) }
+                    val titleBefore = boundsIn(root, title)
+                    val closeBefore = boundsIn(root, close)
+                    val position = dialog.window!!.attributes.let { it.x to it.y }
+                    swipeInside(root, inner)
+                    assertTrue(inner.scrollY > 0)
+                    assertEquals(position, dialog.window!!.attributes.let { it.x to it.y })
+                    assertEquals(titleBefore, boundsIn(root, title))
+                    assertEquals(closeBefore, boundsIn(root, close))
+                    assertAboveKeyboard(dialog, keyboard)
+                }
+            }
+        }
+    }
+
+    @Test fun rowRootReservesFixedSiblingsBeforeAndAfterScrollAndKeepsTitleDraggable() = withPanel { dialog, _, keyboard ->
+        dialog.render(fixedScrollSpec())
+        settleFrames()
+        val root = panelRoot(dialog)
+        val (outer, inner) = lookupScrolls(root)
+        val title = descendants(root).filterIsInstance<JsAppPanelTitle>().single()
+        val close = requireNotNull(root.findViewWithTag<View>("after-scroll"))
+        assertFalse(outer.scrollGesturesEnabled)
+        assertInside(root, title)
+        assertInside(root, close)
+        assertTrue(boundsIn(root, title).bottom <= boundsIn(root, inner).top)
+        assertTrue(boundsIn(root, inner).bottom <= boundsIn(root, close).top)
+        assertTrue(inner.height > 1 && inner.canScrollVertically(1))
+        val position = dialog.window!!.attributes.let { it.x to it.y }
+        swipeInside(root, inner)
+        assertTrue("Body gestures must reach the inner scroll", inner.scrollY > 0)
+        assertEquals(position, dialog.window!!.attributes.let { it.x to it.y })
+        assertTrue("A fixed action must still receive clicks", close.performClick())
+        val titleBounds = boundsIn(root, title)
+        drag(root, titleBounds.centerX().toFloat(), titleBounds.centerY().toFloat(), 0f, -60f)
+        settleFrames()
+        assertTrue("The ordinary title outside the scroll must move the panel", dialog.window!!.attributes.y < position.second)
+        assertAboveKeyboard(dialog, keyboard)
+    }
+
+    @Test fun permissionTextScrollsAndRestoresFixedLookupResults() = withPanel(550) { dialog, _, keyboard ->
+        runBlocking {
+            FoxyLookupHarness(FoxyLookupFixtures.apps.last(), selection = "黑洞").use { harness ->
+                dialog.render(harness.invoke("open"))
+                settleFrames()
+                val root = panelRoot(dialog)
+                val (outer, inner) = lookupScrolls(root)
+                assertFalse(outer.scrollGesturesEnabled)
+                val beforeHeight = inner.height
+                val approved = async(start = CoroutineStart.UNDISPATCHED) {
+                    dialog.confirm("网络访问授权", "网络用途说明。\n".repeat(80), "允许", "取消")
+                }
+                try {
+                    settleFrames()
+                    assertTrue("Permission prompts must enable the outer scroll: ${scrollDiagnostics(root)}", outer.scrollGesturesEnabled)
+                    assertTrue(outer.canScrollVertically(1))
+                    val message = descendants(root).filterIsInstance<TextView>().single { it.text.startsWith("网络用途说明") }
+                    val position = dialog.window!!.attributes.let { it.x to it.y }
+                    swipeInside(root, message)
+                    assertTrue(outer.scrollY > 0)
+                    assertEquals(position, dialog.window!!.attributes.let { it.x to it.y })
+                    outer.scrollTo(0, outer.getChildAt(0).height)
+                    settleFrames()
+                    val allow = descendants(root).filterIsInstance<android.widget.Button>().single { it.text.toString() == "允许" }
+                    assertInside(root, allow)
+                    assertTrue(allow.performClick())
+                    assertTrue(approved.await())
+                    settleFrames()
+                    assertFalse(outer.scrollGesturesEnabled)
+                    assertEquals(beforeHeight, inner.height)
+                    assertTrue(inner.height > 1 && inner.canScrollVertically(1))
+                    assertInside(root, requireNotNull(root.findViewWithTag<View>("change")))
+                    assertAboveKeyboard(dialog, keyboard)
+                } finally {
+                    if (!approved.isCompleted) { dialog.dismiss(); approved.await() }
+                }
+            }
+        }
+    }
+
+    @Test fun explicitScrollRootsAndShortWindowFallbackKeepAllContentReachable() {
+        withPanel { dialog, _, _ ->
+            val body = fixedScrollSpec()["layout"]!!.jsonObject["children"]!!.jsonArray.single().jsonObject
+            val scroll = body["children"]!!.jsonArray[1].jsonObject
+            dialog.render(buildJsonObject {
+                put("maxWidth", 380); put("maxHeight", 420); put("scrollable", false); put("layout", scroll)
+            })
+            settleFrames()
+            val root = panelRoot(dialog)
+            val (outer, inner) = lookupScrolls(root)
+            assertFalse(outer.scrollGesturesEnabled)
+            assertTrue(inner.height > 1 && inner.canScrollVertically(1))
+            val position = dialog.window!!.attributes.let { it.x to it.y }
+            swipeInside(root, inner)
+            assertTrue(inner.scrollY > 0)
+            assertEquals(position, dialog.window!!.attributes.let { it.x to it.y })
+        }
+        withPanel(700) { dialog, _, keyboard ->
+            dialog.render(fixedScrollSpec())
+            settleFrames()
+            val root = panelRoot(dialog)
+            val (outer, _) = lookupScrolls(root)
+            assertTrue("When fixed controls cannot fit, the whole form must scroll", outer.scrollGesturesEnabled)
+            assertTrue(outer.canScrollVertically(1))
+            outer.scrollTo(0, outer.getChildAt(0).height)
+            settleFrames()
+            val close = requireNotNull(root.findViewWithTag<View>("after-scroll"))
+            assertInside(root, close)
+            assertTrue(close.performClick())
+            assertAboveKeyboard(dialog, keyboard)
+        }
+    }
+
+    private fun fixedScrollSpec(): JsonObject = buildJsonObject {
+        put("maxWidth", 380); put("maxHeight", 420); put("scrollable", false)
+        put("layout", buildJsonObject {
+            put("type", "row")
+            put("children", buildJsonArray { add(buildJsonObject {
+                put("type", "column"); put("weight", 1); put("gap", 8)
+                put("children", buildJsonArray {
+                    add(buildJsonObject { put("type", "text"); put("text", "固定标题\n固定副标题\n前置固定说明\n完整固定说明"); put("bold", true) })
+                    add(buildJsonObject {
+                        put("type", "scroll"); put("maxHeight", 600)
+                        put("children", buildJsonArray { add(buildJsonObject {
+                            put("type", "text"); put("text", "完整正文，拖动这里仅滚动正文。\n".repeat(80))
+                        }) })
+                    })
+                    add(buildJsonObject { put("type", "button"); put("id", "after-scroll"); put("label", "固定操作") })
+                })
+            }) })
+        })
+    }
+
+    private fun panelRoot(dialog: JsAppDialog): ViewGroup =
+        dialog.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+
+    private fun scrollDiagnostics(root: View): String = descendants(root).filter {
+        it === root || it is BoundedScrollView || it.parent is BoundedScrollView
+    }.joinToString { view ->
+        "${view.javaClass.simpleName}: ${view.width}x${view.height}, measured=${view.measuredWidth}x${view.measuredHeight}, requested=${view.isLayoutRequested}, laidOut=${view.isLaidOut}" +
+            if (view is BoundedScrollView) ", max=${view.maximumHeight}, probe=${view.measurementMaximumHeight}" else ""
+    }
+
+    private fun lookupScrolls(root: View): Pair<BoundedScrollView, BoundedScrollView> {
+        val scrolls = descendants(root).filterIsInstance<BoundedScrollView>()
+        assertEquals("A lookup result has one outer and one explicit inner scroll", 2, scrolls.size)
+        return scrolls.first() to scrolls.last()
+    }
+
+    private fun boundsIn(root: ViewGroup, view: View): Rect = Rect(0, 0, view.width, view.height).also {
+        root.offsetDescendantRectToMyCoords(view, it)
+    }
+
+    private fun assertInside(root: ViewGroup, view: View) {
+        val bounds = boundsIn(root, view)
+        assertTrue("$bounds must be visible inside " + root.width + "×" + root.height, view.isShown &&
+            bounds.width() > 0 && bounds.height() > 0 && bounds.left >= 0 && bounds.top >= 0 &&
+            bounds.right <= root.width && bounds.bottom <= root.height)
+    }
+
+    private fun swipeInside(root: ViewGroup, view: View) {
+        val area = boundsIn(root, view)
+        val x = (area.left + 16).coerceAtMost(root.width - 1).toFloat()
+        val y = (area.top + 80).coerceAtMost(root.height - 4).toFloat()
+        val now = android.os.SystemClock.uptimeMillis()
+        listOf(MotionEvent.ACTION_DOWN to y, MotionEvent.ACTION_MOVE to y - 35,
+            MotionEvent.ACTION_MOVE to y - 70, MotionEvent.ACTION_UP to y - 70).forEachIndexed { index, (action, py) ->
+            val event = MotionEvent.obtain(now, now + index * 20L, action, x, py, 0)
+            root.dispatchTouchEvent(event)
+            event.recycle()
         }
     }
 

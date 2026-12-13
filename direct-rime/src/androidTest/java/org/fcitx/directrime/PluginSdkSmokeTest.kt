@@ -4,6 +4,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.runBlocking
@@ -12,6 +13,16 @@ import org.junit.Test
 
 /** Exercise the packaged Lua runtime, bindings, OpenCC data and persisted LevelDB together. */
 class PluginSdkSmokeTest {
+    private fun profile(files: Map<String, String>): ByteArray = ByteArrayOutputStream().apply {
+        ZipOutputStream(this).use { zip ->
+            files.forEach { (name, contents) ->
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(contents.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+        }
+    }.toByteArray()
+
     @Test fun luaMemoryAndOpenccSurviveEngineRestart(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val files = mapOf(
@@ -58,15 +69,7 @@ class PluginSdkSmokeTest {
                 return M
             """.trimIndent()
         )
-        val bytes = ByteArrayOutputStream().apply {
-            ZipOutputStream(this).use { zip ->
-                files.forEach { (name, contents) ->
-                    zip.putNextEntry(ZipEntry(name))
-                    zip.write(contents.toByteArray(Charsets.UTF_8))
-                    zip.closeEntry()
-                }
-            }
-        }.toByteArray()
+        val bytes = profile(files)
         try {
             assertTrue(RimeRuntime.deploy(context, profile = { ByteArrayInputStream(bytes) }))
             var generation = RimeRuntime.newGeneration()
@@ -102,6 +105,59 @@ class PluginSdkSmokeTest {
             assertEquals("漢語", RimeRuntime.action(state, 1, 0)!!.commit)
             RimeRuntime.end(generation)
         } finally {
+            assertTrue(RimeRuntime.deploy(context, smoke = true))
+        }
+    }
+
+    @Test fun privateCommitSkipsLearningAndHostLogsWithinOneEditor(): Unit = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val bytes = profile(mapOf(
+            "default.yaml" to "config_version: '1'\nschema_list:\n  - schema: privacy_probe\n",
+            "privacy_probe.schema.yaml" to """
+                schema: {schema_id: privacy_probe, name: Privacy fixture, version: '1'}
+                engine:
+                  processors: [speller, selector, fluency_editor]
+                  segmentors: [abc_segmentor]
+                  translators: [lua_translator@*privacy_log, script_translator]
+                speller: {alphabet: abcdefghijklmnopqrstuvwxyz}
+                translator: {dictionary: privacy_probe, enable_user_dict: true, enable_completion: false}
+            """.trimIndent(),
+            "privacy_probe.dict.yaml" to "---\nname: privacy_probe\nversion: '1'\nsort: by_weight\n...\nordinary\tjia\t100\nprivate\tyi\t100\nresumed\tbing\t100\n",
+            "lua/privacy_log.lua" to """
+                local markers = {jia='fixture:ordinary', yi='fixture:private', bing='fixture:resumed'}
+                return {func = function(input)
+                  if markers[input] then log.error(markers[input]) end
+                end}
+            """.trimIndent()
+        ))
+        val previousSink = Native.engineLogSink
+        val logs = ConcurrentLinkedQueue<String>()
+        try {
+            Native.engineLogSink = { level, text -> if (level == 'E' && text.startsWith("fixture:")) logs.add(text) }
+            assertTrue(RimeRuntime.deploy(context, profile = { ByteArrayInputStream(bytes) }))
+            val generation = RimeRuntime.newGeneration()
+            var state = RimeRuntime.begin(context, generation, "fixture.editor")!!
+            suspend fun choose(keys: String, expected: String) {
+                for (key in keys) state = RimeRuntime.key(generation, key.code)!!
+                assertEquals(expected, state.candidates.firstOrNull())
+                state = RimeRuntime.action(state, 1, 0)!!
+                if (state.commit.isEmpty()) state = RimeRuntime.action(state, 10)!!
+                assertEquals(expected, state.commit)
+            }
+            choose("jia", "ordinary")
+            state = RimeRuntime.action(state, 18, 1)!!
+            choose("yi", "private")
+            state = RimeRuntime.action(state, 18, 0)!!
+            choose("bing", "resumed")
+            assertEquals(setOf("fixture:ordinary", "fixture:resumed"), logs.toSet())
+            assertTrue(RimeRuntime.synchronize(context))
+            val backup = File(context.filesDir, "rime/user/sync").walkTopDown()
+                .single { it.isFile && it.name == "privacy_probe.userdb.txt" }
+            val words = backup.readLines().filter { it.isNotBlank() && !it.startsWith('#') }
+                .map { it.split('\t')[1] }
+            assertEquals(listOf("ordinary", "resumed"), words.sorted())
+        } finally {
+            Native.engineLogSink = previousSink
             assertTrue(RimeRuntime.deploy(context, smoke = true))
         }
     }

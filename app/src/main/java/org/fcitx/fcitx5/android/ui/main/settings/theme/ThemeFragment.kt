@@ -13,12 +13,13 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewTreeObserver
 import android.widget.FrameLayout
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -26,12 +27,12 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.Keep
 import androidx.appcompat.app.AlertDialog
+import androidx.core.view.updateLayoutParams
 import androidx.core.text.buildSpannedString
 import androidx.core.text.color
 import androidx.core.widget.NestedScrollView
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentContainerView
-import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -49,12 +50,12 @@ import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.data.theme.ThemeBundleArchive
 import org.fcitx.fcitx5.android.data.theme.ThemeFamily
 import org.fcitx.fcitx5.android.data.theme.ThemeFilesManager
+import org.fcitx.fcitx5.android.data.theme.ThemeKits
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
 import org.fcitx.fcitx5.android.input.candidates.candidateSurface
 import org.fcitx.fcitx5.android.input.font.FontRole
 import org.fcitx.fcitx5.android.input.font.ShellFonts
 import org.fcitx.fcitx5.android.ui.common.withLoadingDialog
-import org.fcitx.fcitx5.android.ui.main.MainViewModel
 import org.fcitx.fcitx5.android.ui.main.withSettingsPage
 import org.fcitx.fcitx5.android.utils.importErrorDialog
 import org.fcitx.fcitx5.android.utils.isDarkMode
@@ -64,10 +65,9 @@ import org.fcitx.fcitx5.android.utils.toast
 import splitties.dimensions.dp
 import splitties.views.dsl.core.matchParent
 import splitties.views.dsl.core.wrapContent
-import java.util.UUID
+import org.fcitx.fcitx5.android.ui.main.settings.theme.CustomThemeActivity.EditorInput
 
 class ThemeFragment : Fragment() {
-    private val viewModel: MainViewModel by activityViewModels()
 
     private var scrollView: NestedScrollView? = null
     private var previewUi: KeyboardPreviewUi? = null
@@ -84,7 +84,7 @@ class ThemeFragment : Fragment() {
     private var beingExportedDark: Theme.Custom? = null
     private var exportAsFullBundle: Boolean = false
 
-    private lateinit var customEditorLauncher: ActivityResultLauncher<Theme.Custom?>
+    private lateinit var customEditorLauncher: ActivityResultLauncher<EditorInput?>
     private lateinit var monetEditorLauncher: ActivityResultLauncher<Theme.Monet>
     private lateinit var importLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var exportLauncher: ActivityResultLauncher<String>
@@ -308,6 +308,18 @@ class ThemeFragment : Fragment() {
             addView(LinearLayout(this@with).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                addView(TextView(this@with).apply {
+                    text = "配对"
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(settingsColor(android.R.attr.colorAccent))
+                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                }, LinearLayout.LayoutParams(wrapContent, wrapContent))
+                setOnClickListener { showPairDialog() }
+            }, LinearLayout.LayoutParams(wrapContent, wrapContent))
+            addView(LinearLayout(this@with).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(6), dp(4), dp(2), dp(4))
                 addView(TextView(this@with).apply {
                     text = "全部皮肤"
@@ -398,20 +410,23 @@ class ThemeFragment : Fragment() {
             isFillViewport = true
             setBackgroundColor(settingsColor(com.google.android.material.R.attr.colorSurface))
             addView(contentColumn, FrameLayout.LayoutParams(matchParent, wrapContent))
-            addOnLayoutChangeListener { view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            var fittedWidth = 0
+            var fittedHeight = 0
+            addOnLayoutChangeListener { view, left, _, right, _, _, _, _, _ ->
                 val width = right - left
-                val height = bottom - top
-                if (width <= 0 || height <= 0 || (width == oldRight - oldLeft && height == oldBottom - oldTop)) {
+                // The test sheet's IME resizes the scroll viewport, but the activity's window
+                // configuration still tracks real resizes such as rotation and split screen.
+                val config = resources.configuration
+                val windowHeight = if (config.screenHeightDp > 0) dp(config.screenHeightDp) else resources.displayMetrics.heightPixels
+                val fraction = if (config.orientation == Configuration.ORIENTATION_LANDSCAPE) 0.42f else 0.46f
+                val maxHeight = (windowHeight * fraction).toInt()
+                if (width <= 0 || maxHeight <= 0 || (fittedWidth == width && fittedHeight == maxHeight)) {
                     return@addOnLayoutChangeListener
                 }
+                fittedWidth = width
+                fittedHeight = maxHeight
                 view.post {
-                    if (!view.isAttachedToWindow) return@post
-                    val cardInnerWidth = (width - dp(56)).coerceAtLeast(dp(240))
-                    if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-                        fitPreviewWithin(cardInnerWidth, (height * 0.42f).toInt())
-                    } else {
-                        fitPreviewWithin(cardInnerWidth, (height * 0.46f).toInt())
-                    }
+                    if (view.isAttachedToWindow) fitPreviewWithin((width - dp(56)).coerceAtLeast(1), maxHeight)
                 }
             }
         }.also { scrollView = it }
@@ -489,7 +504,7 @@ class ThemeFragment : Fragment() {
 
     private fun refreshFamilies() {
         val families = ThemeManager.getAllThemeFamilies()
-        val active = ThemeManager.activeThemeFamily()
+        val active = ThemeManager.activeThemeFamily(families)
         horizontalAdapter?.submit(families, active.id)
         allThemesGridAdapter?.submit(families, active.id)
         refreshPreviewAndSelection(active)
@@ -534,7 +549,7 @@ class ThemeFragment : Fragment() {
         val ctx = requireContext()
         allThemesDialog?.dismiss()
         val families = ThemeManager.getAllThemeFamilies()
-        val active = ThemeManager.activeThemeFamily()
+        val active = ThemeManager.activeThemeFamily(families)
         var selection: Set<String>? = null
         lateinit var dialog: AlertDialog
 
@@ -555,7 +570,7 @@ class ThemeFragment : Fragment() {
                 })
             }
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).apply {
-                setText(if (ids == null) R.string.theme_batch_delete else android.R.string.cancel)
+                setText(if (ids == null) R.string.theme_library_batch_delete else android.R.string.cancel)
                 isEnabled = ids != null || eligible.isNotEmpty()
             }
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
@@ -581,7 +596,7 @@ class ThemeFragment : Fragment() {
             allThemesGridAdapter = it
         }
 
-        val recycler = ThemeGridRecyclerView(ctx, themeGridMaxHeight(ctx)).apply {
+        val recycler = RecyclerView(ctx).apply {
             layoutManager = GridLayoutManager(ctx, 2)
             adapter = gridAdapter
             clipToPadding = false
@@ -598,19 +613,15 @@ class ThemeFragment : Fragment() {
             })
         }
 
-        var gridHeightListener: ViewTreeObserver.OnGlobalLayoutListener? = null
-
-        dialog = MaterialAlertDialogBuilder(ctx)
+        dialog = MaterialAlertDialogBuilder(ctx, R.style.ThemeOverlay_FcitxSettings_ThemeLibrary)
+            .setBackgroundInsetTop(ctx.dp(16))
+            .setBackgroundInsetBottom(ctx.dp(16))
             .setTitle(R.string.theme_all_skins)
             .setView(recycler)
             .setNeutralButton(R.string.new_theme, null)
-            .setNegativeButton(R.string.theme_batch_delete, null)
+            .setNegativeButton(R.string.theme_library_batch_delete, null)
             .setPositiveButton(android.R.string.ok, null)
             .setOnDismissListener {
-                gridHeightListener?.let { listener ->
-                    dialog.window?.decorView?.viewTreeObserver?.takeIf { it.isAlive }
-                        ?.removeOnGlobalLayoutListener(listener)
-                }
                 if (allThemesDialog === dialog) {
                     allThemesDialog = null
                     allThemesGridAdapter = null
@@ -618,38 +629,11 @@ class ThemeFragment : Fragment() {
             }
             .show()
         allThemesDialog = dialog
-        dialog.window?.decorView?.let { decor ->
-            var initialGridHeightPx: Int? = null
-            var initialVisibleActionPanelHeightPx: Int? = null
-            val listener = ViewTreeObserver.OnGlobalLayoutListener {
-                val titlePanel = decor.findViewById<View>(androidx.appcompat.R.id.topPanel)
-                    ?: return@OnGlobalLayoutListener
-                val buttonPanel = decor.findViewById<View>(androidx.appcompat.R.id.buttonPanel)
-                    ?: return@OnGlobalLayoutListener
-                val gridHeight = recycler.height
-                val visibleActionPanelHeight = buttonPanel.height
-                if (gridHeight <= 0 || titlePanel.height <= 0 || visibleActionPanelHeight <= 0 || buttonPanel.width <= 0) {
-                    return@OnGlobalLayoutListener
-                }
-                if (initialGridHeightPx == null) initialGridHeightPx = gridHeight
-                if (initialVisibleActionPanelHeightPx == null) {
-                    initialVisibleActionPanelHeightPx = visibleActionPanelHeight
-                }
-
-                buttonPanel.measure(
-                    View.MeasureSpec.makeMeasureSpec(buttonPanel.width, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-                )
-                recycler.updateMaxHeight(
-                    themeGridHeightAfterActionPanelExpansion(
-                        maxGridHeightPx = checkNotNull(initialGridHeightPx),
-                        visibleActionPanelHeightPx = checkNotNull(initialVisibleActionPanelHeightPx),
-                        desiredActionPanelHeightPx = buttonPanel.measuredHeight,
-                    )
-                )
+        for (action in listOf(AlertDialog.BUTTON_NEUTRAL, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_POSITIVE)) {
+            dialog.getButton(action).updateLayoutParams<LinearLayout.LayoutParams> {
+                width = 0
+                weight = 1f
             }
-            gridHeightListener = listener
-            decor.viewTreeObserver.addOnGlobalLayoutListener(listener)
         }
         updateSelection(null)
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
@@ -693,16 +677,20 @@ class ThemeFragment : Fragment() {
                     if (failures.isEmpty()) {
                         ctx.toast(getString(R.string.theme_batch_delete_done, families.size))
                     } else {
-                        MaterialAlertDialogBuilder(ctx)
-                            .setTitle(R.string.theme_batch_delete_failed)
-                            .setMessage(failures.entries.joinToString("\n") { (name, error) ->
-                                getString(R.string.theme_file_operation_error, name, error.localizedMessage ?: error.toString())
-                            })
-                            .setPositiveButton(android.R.string.ok, null)
-                            .show()
+                        showThemeDeleteFailures(failures)
                     }
                 }
             }
+            .show()
+    }
+
+    private fun showThemeDeleteFailures(failures: Map<String, Throwable>) {
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.theme_batch_delete_failed)
+            .setMessage(failures.entries.joinToString("\n") { (name, error) ->
+                getString(R.string.theme_file_operation_error, name, error.localizedMessage ?: error.toString())
+            })
+            .setPositiveButton(android.R.string.ok, null)
             .show()
     }
 
@@ -715,6 +703,16 @@ class ThemeFragment : Fragment() {
         val lightMonet = family.light as? Theme.Monet
         val darkMonet = family.dark as? Theme.Monet
 
+        ThemeKits.kitOf(family.primaryTheme)?.let { kit ->
+            options += ThemeActionSheetDialog.Option(
+                title = "使用配套布局",
+                subtitle = "应用「${kit.layoutProfile}」的键盘布局和操作键形状",
+                iconRes = R.drawable.ic_baseline_keyboard_24,
+            ) {
+                ThemeKits.applyLayout(kit)
+                onFamilySelected(family)
+            }
+        }
         when {
             family.isRandom -> {
                 options += ThemeActionSheetDialog.Option(
@@ -727,7 +725,7 @@ class ThemeFragment : Fragment() {
                         title = "编辑当前随机主题",
                         subtitle = "微调颜色、背景与外观绑定",
                         iconRes = R.drawable.ic_baseline_edit_24,
-                    ) { customEditorLauncher.launch(custom) }
+                    ) { customEditorLauncher.launch(EditorInput.Existing(custom)) }
                 }
             }
             lightMonet != null || darkMonet != null -> {
@@ -752,28 +750,47 @@ class ThemeFragment : Fragment() {
                         title = "编辑浅色版",
                         subtitle = lightCustom.name,
                         iconRes = R.drawable.ic_baseline_light_mode_24,
-                    ) { customEditorLauncher.launch(lightCustom) }
+                    ) { customEditorLauncher.launch(EditorInput.Existing(lightCustom)) }
                     options += ThemeActionSheetDialog.Option(
                         title = "编辑深色版",
                         subtitle = darkCustom.name,
                         iconRes = R.drawable.ic_baseline_dark_mode_24,
-                    ) { customEditorLauncher.launch(darkCustom) }
+                    ) { customEditorLauncher.launch(EditorInput.Existing(darkCustom)) }
+                    if (family.isPairGenerated) {
+                        options += ThemeActionSheetDialog.Option(
+                            title = "解散皮肤对",
+                            subtitle = "拆成两个独立皮肤，亮/暗两块都保留",
+                            iconRes = R.drawable.ic_baseline_content_copy_24,
+                        ) { confirmDissolvePair(family) }
+                    }
                 } else {
                     val only = lightCustom ?: darkCustom!!
                     options += ThemeActionSheetDialog.Option(
                         title = "编辑主题",
                         subtitle = only.name,
                         iconRes = R.drawable.ic_baseline_edit_24,
-                    ) { customEditorLauncher.launch(only) }
+                    ) { customEditorLauncher.launch(EditorInput.Existing(only)) }
                     val addTitle = if (only.isDark) "添加浅色版" else "添加深色版"
                     options += ThemeActionSheetDialog.Option(
                         title = addTitle,
                         subtitle = "基于当前主题生成配对模式，合并为亮/暗双模主题",
                         iconRes = if (only.isDark) R.drawable.ic_baseline_light_mode_24 else R.drawable.ic_baseline_dark_mode_24,
                     ) {
-                        val draft = ThemeManager.createCounterpartDraft(only)
-                        customEditorLauncher.launch(draft)
+                        viewLifecycleOwner.lifecycleScope.launch {
+                            try {
+                                customEditorLauncher.launch(EditorInput.Draft(ThemeManager.createCounterpartDraft(only)))
+                            } catch (error: IllegalArgumentException) {
+                                ctx.toast(error)
+                            }
+                        }
                     }
+                }
+                if (!family.isDualMode || (lightCustom != null && darkCustom != null)) {
+                    options += ThemeActionSheetDialog.Option(
+                        title = if (family.isDualMode) "重命名亮/暗两套主题" else "重命名主题",
+                        subtitle = "只改名称，配色内容不变",
+                        iconRes = R.drawable.ic_baseline_edit_24,
+                    ) { askRenameFamily(family) }
                 }
                 options += ThemeActionSheetDialog.Option(
                     title = "导出主题",
@@ -797,8 +814,7 @@ class ThemeFragment : Fragment() {
                     iconRes = R.drawable.ic_baseline_content_copy_24,
                 ) {
                     val base = family.themeFor(previewDarkMode)
-                    val derived = deriveCustomFrom(base, UUID.randomUUID().toString())
-                    customEditorLauncher.launch(derived)
+                    openCopyDraft(base)
                 }
             }
         }
@@ -820,6 +836,203 @@ class ThemeFragment : Fragment() {
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    /** 把配对的亮/暗副本拆成两个独立皮肤留在列表里，不再删除。 */
+    private fun confirmDissolvePair(family: ThemeFamily) {
+        val ctx = requireContext()
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle("解散皮肤对")
+            .setMessage("确定解散「${family.displayName}」吗？亮/暗两块会保留为两个独立皮肤，配色内容不变。")
+            .setPositiveButton("解散") { _, _ ->
+                viewLifecycleOwner.lifecycleScope.withLoadingDialog(ctx) {
+                    ThemeManager.dissolveThemePair(family)
+                        .onSuccess { names ->
+                            ctx.toast("已解散，生成独立皮肤：${names.joinToString(" / ")}")
+                        }
+                        .onFailure { error ->
+                            ctx.toast("解散皮肤对失败：${error.localizedMessage ?: error}")
+                        }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** 重命名皮肤：双模皮肤会把亮/暗两块一起改名，仍保持为一个双模皮肤。 */
+    private fun askRenameFamily(family: ThemeFamily) {
+        val ctx = requireContext()
+        val initial = if (family.isDualMode && family.light is Theme.Custom) {
+            ThemeFamily.parseBase(family.light).first
+        } else {
+            family.displayName
+        }
+        val input = EditText(ctx).apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            hint = "输入新的皮肤名称"
+            setText(initial)
+            setSelection(text.length)
+        }
+        val dialog = MaterialAlertDialogBuilder(ctx)
+            .setTitle("重命名皮肤")
+            .setMessage(
+                if (family.isDualMode) "亮色和深色两块会一起改名，仍然合并为一个双模皮肤。"
+                else "只修改名称，配色内容不变。"
+            )
+            .setView(input)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+        val saveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        saveButton.setOnClickListener {
+            val name = input.text.toString().trim()
+            if (name.isEmpty()) {
+                input.error = "名称不能为空"
+                return@setOnClickListener
+            }
+            input.error = null
+            saveButton.isEnabled = false
+            input.isEnabled = false
+            viewLifecycleOwner.lifecycleScope.withLoadingDialog(ctx) {
+                try {
+                    val names = ThemeManager.renameThemeFamily(family, name).getOrThrow()
+                    dialog.dismiss()
+                    ctx.toast("已重命名为「${names.joinToString(" / ")}」")
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    val message = "重命名失败：${error.localizedMessage ?: error}"
+                    if (dialog.isShowing) input.error = message else ctx.toast(message)
+                } finally {
+                    input.isEnabled = true
+                    saveButton.isEnabled = true
+                }
+            }
+        }
+    }
+
+    /**
+     * 皮肤配对选择窗：与「全部皮肤」共用同一套双列缩略图网格，
+     * 每个已导入皮肤一张卡片，选中即回调。
+     */
+    private fun showThemeGridPicker(
+        title: String,
+        themes: List<Theme.Custom>,
+        onPick: (Theme.Custom) -> Unit,
+    ) {
+        val ctx = requireContext()
+        lateinit var dialog: AlertDialog
+        val adapter = ThemeFamilyAdapter(
+            horizontal = false,
+            onSelect = { family ->
+                val picked = (family.light ?: family.dark) as? Theme.Custom
+                    ?: return@ThemeFamilyAdapter
+                dialog.dismiss()
+                onPick(picked)
+            },
+            onMore = { _, _ -> },
+            showMore = false,
+        )
+        adapter.submit(
+            themes.map { theme ->
+                ThemeFamily(
+                    id = "pair:${theme.name}",
+                    displayName = theme.name,
+                    light = if (theme.isDark) null else theme,
+                    dark = if (theme.isDark) theme else null,
+                )
+            },
+            null,
+        )
+        val recycler = ThemeGridRecyclerView(ctx, themeGridMaxHeight(ctx)).apply {
+            layoutManager = GridLayoutManager(ctx, 2)
+            this.adapter = adapter
+            clipToPadding = false
+            setPadding(ctx.dp(14), ctx.dp(10), ctx.dp(14), ctx.dp(14))
+            addItemDecoration(object : RecyclerView.ItemDecoration() {
+                override fun getItemOffsets(outRect: Rect, view: View, parent: RecyclerView, state: RecyclerView.State) {
+                    val pos = parent.getChildAdapterPosition(view)
+                    val col = pos % 2
+                    val half = ctx.dp(6)
+                    outRect.left = if (col == 0) 0 else half
+                    outRect.right = if (col == 1) 0 else half
+                    outRect.bottom = ctx.dp(14)
+                }
+            })
+        }
+        dialog = MaterialAlertDialogBuilder(ctx)
+            .setTitle(title)
+            .setView(recycler)
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun showPairDialog() {
+        val ctx = requireContext()
+        // 只列出已导入的自定义皮肤作为配对素材；排除随机主题
+        val sources = ThemeManager.getAllThemes()
+            .filterIsInstance<Theme.Custom>()
+            .filter { !ThemeManager.isRandomTheme(it) }
+            .distinctBy { it.name }
+        if (sources.size < 2) {
+            ctx.toast("至少需要两个已导入的皮肤才能配对")
+            return
+        }
+
+        fun chooseDark(light: Theme.Custom) {
+            showThemeGridPicker(
+                "选择暗色皮肤（与「${light.name}」配对）",
+                sources.filter { it.name != light.name },
+            ) { dark -> askPairName(light, dark) }
+        }
+
+        showThemeGridPicker("选择亮色皮肤（第 1 步 / 共 2 步）", sources) { light ->
+            chooseDark(light)
+        }
+    }
+
+    private fun askPairName(light: Theme.Custom, dark: Theme.Custom) {
+        val ctx = requireContext()
+        val input = EditText(ctx).apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            hint = "给皮肤对起个名字"
+            setText(ThemeFamily.DEFAULT_PAIR_NAME)
+            setSelection(text.length)
+        }
+        val dialog = MaterialAlertDialogBuilder(ctx)
+            .setTitle("命名皮肤对")
+            .setMessage("会按指定名称生成浅色和深色两个独立副本，原来的两个皮肤仍保留。")
+            .setView(input)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+        val saveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        saveButton.setOnClickListener {
+            val name = try {
+                ThemeFamily.validatePairName(input.text.toString())
+            } catch (_: IllegalArgumentException) {
+                input.error = getString(R.string.theme_pair_invalid_name)
+                return@setOnClickListener
+            }
+            input.error = null
+            saveButton.isEnabled = false
+            input.isEnabled = false
+            viewLifecycleOwner.lifecycleScope.withLoadingDialog(ctx) {
+                try {
+                    val family = ThemeManager.createThemePair(light, dark, name)
+                    dialog.dismiss()
+                    ctx.toast("已生成皮肤对「${family.displayName}」")
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    val message = getString(R.string.theme_pair_save_failed, error.localizedMessage ?: error.toString())
+                    if (dialog.isShowing) input.error = message else ctx.toast(message)
+                } finally {
+                    input.isEnabled = true
+                    saveButton.isEnabled = true
+                }
+            }
+        }
     }
 
     private fun showAddThemeDialog() {
@@ -849,8 +1062,7 @@ class ThemeFragment : Fragment() {
                         .setTitle(R.string.duplicate_builtin_theme)
                         .setItems(names) { _, which ->
                             val base = all[which]
-                            val derived = deriveCustomFrom(base, UUID.randomUUID().toString())
-                            customEditorLauncher.launch(derived)
+                            openCopyDraft(base)
                         }
                         .setNegativeButton(android.R.string.cancel, null)
                         .show()
@@ -916,6 +1128,12 @@ class ThemeFragment : Fragment() {
         }
     }
 
+    private fun openCopyDraft(base: Theme) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            customEditorLauncher.launch(EditorInput.Draft(deriveCustomFrom(base, ThemeManager.newCopyName(base))))
+        }
+    }
+
     private fun deriveCustomFrom(base: Theme, name: String): Theme.Custom = when (base) {
         is Theme.Builtin -> base.deriveCustomNoBackground(name)
         is Theme.Custom -> base.copy(name = name, backgroundImage = null)
@@ -968,14 +1186,6 @@ class ThemeFragment : Fragment() {
     override fun onResume() {
         super.onResume()
         refreshFamilies()
-        maybeScrollToKeyboardStyle()
-    }
-
-    private fun maybeScrollToKeyboardStyle() {
-        val key = viewModel.peekPendingPreferenceScrollKey() ?: return
-        if (ThemeManager.prefs.managedPreferences.containsKey(key)) {
-            scrollView?.post { scrollToKeyboardStyle() }
-        }
     }
 
     private fun scrollToKeyboardStyle() {

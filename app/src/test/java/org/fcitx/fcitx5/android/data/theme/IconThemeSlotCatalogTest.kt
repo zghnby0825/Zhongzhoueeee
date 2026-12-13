@@ -131,6 +131,49 @@ class IconThemeSlotCatalogTest {
         }
     }
 
+    @Test fun watercolorToolIconsAndSpaceKeepTheSuppliedSvgAndOtherIcons() {
+        val assets = File("src/main/assets/bundled")
+            .takeIf { it.isDirectory } ?: File("app/src/main/assets/bundled")
+        val text = File(assets, "icon_themes/水彩.json").readText().replace("\r\n", "\n")
+        val theme = Json.decodeFromString<IconTheme>(text)
+        val sources = mapOf(
+            "toolbar.js_app.zdic_lookup" to "zdic-toolbar.svg",
+            "toolbar.js_app.baidu_baike" to "baidu-baike-toolbar-v2-adjusted.svg",
+            "toolbar.js_app.today" to "today-toolbar-red-outlined.svg",
+            "keys.space" to "U+537F.svg",
+        )
+        for ((slot, source) in sources) {
+            assertTrue("$slot missing from the slot catalog", slot in IconTheme.ALL_SLOTS)
+            assertEquals(slot, File(assets, "icon_sources/$source").readText().replace("\r\n", "\n"),
+                theme.icons.getValue(slot).replace("\r\n", "\n"))
+        }
+        val oldText = requireNotNull(javaClass.getResourceAsStream(
+            "/bundled/watercolor-icons-before-lookup-icons.json.gz"
+        )).use { stream -> java.util.zip.GZIPInputStream(stream).bufferedReader(Charsets.UTF_8).use { it.readText() } }
+        val old = Json.decodeFromString<IconTheme>(oldText)
+        assertEquals(old.icons - sources.keys, theme.icons - sources.keys)
+        assertEquals(old.copy(icons = emptyMap()), theme.copy(icons = emptyMap()))
+        java.util.zip.ZipFile(File(assets, "skins/watercolor.tgskin")).use { archive ->
+            val packaged = archive.getInputStream(archive.getEntry("icons/icon_theme.json"))
+                .bufferedReader(Charsets.UTF_8).use { it.readText() }
+            assertEquals("The installed package must contain the same tool and space icons", text, packaged)
+        }
+    }
+
+    @Test fun allThreeWatercolorShiftImagesMatchTheOriginalSet() {
+        val theme = Json.decodeFromString<IconTheme>(File("src/main/assets/bundled/icon_themes/水彩.json").readText())
+        // SHA-256 of the decoded SVGs in c1307b794, the parent of b73552da2.
+        val originals = mapOf(
+            "keys.capslock.none" to "4f46878b3408db9fd17aae9ae16c87e08cc0b503ddb080afa435b184961195ce",
+            "keys.capslock.once" to "dcdee90942a347592e99ac8a08c5ebc79ed22635ebeef7b4bac72ebdb119acf6",
+            "keys.capslock.lock" to "2b9c360616905b0f6d9afa782bed8c150e303e4c0b3651cff2ebb230c3d4355f",
+        )
+        for ((slot, expected) in originals) {
+            val bytes = theme.icons.getValue(slot).encodeToByteArray()
+            assertEquals(slot, expected, java.security.MessageDigest.getInstance("SHA-256").digest(bytes).toHexString())
+        }
+    }
+
     private fun bundledIconSlots(themeName: String): Set<String> {
         val root = Json.parseToJsonElement(iconThemeFile("$themeName.json").readText()).jsonObject
         return root.getValue("icons").jsonObject.keys

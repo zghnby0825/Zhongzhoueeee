@@ -53,7 +53,7 @@ class JsAppShortcutIntegrationTest {
         init {
             service.fcitx = object : FcitxConnection {
                 override val lifecycleScope get() = engineJobs
-                override fun <T> runImmediately(block: suspend FcitxAPI.() -> T): T =
+                override fun <T> runImmediately(block: org.fcitx.fcitx5.android.core.FcitxImmediateState.() -> T): T =
                     error("No native runtime in this fixture")
                 override suspend fun <T> runOnReady(block: suspend FcitxAPI.() -> T): T =
                     error("No native runtime in this fixture")

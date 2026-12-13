@@ -1,0 +1,19 @@
+{
+  "id": "baidu-baike-foxy",
+  "name": "百度百科",
+  "version": "1.1.4",
+  "hosts": [
+    "baike.baidu.com"
+  ],
+  "features": [],
+  "apps": [
+    {
+      "id": "baidu_baike",
+      "label": "百度百科",
+      "permissions": [
+        "editor.read_selection",
+        "network.request"
+      ]
+    }
+  ]
+}

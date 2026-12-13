@@ -19,6 +19,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
+import java.nio.file.FileSystemException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -41,6 +44,20 @@ class DirectBootLayoutSyncTest {
         override fun popupPresetFile() = directory?.let { File(it, "PopupPreset.json") }
         override fun fontsetFile(): File? = null
         override fun buttonsLayoutConfigFile() = directory?.let { File(it, "ButtonsLayout.json") }
+        override fun writeFontsetPathMap(pathMap: Map<String, List<String>>): Result<File> =
+            Result.failure(UnsupportedOperationException())
+    }
+
+    private class RetargetingProvider(
+        private val directory: File,
+        private val fontDirectory: File,
+        var layoutName: String = "TextKeyboardLayout.json"
+    ) : ConfigProvider {
+        override fun textKeyboardLayoutFile(): File = File(directory, layoutName)
+        override fun textKeyboardLayoutJson(): JsonObject? = null
+        override fun popupPresetFile(): File = File(directory, "PopupPreset.json")
+        override fun fontsetFile(): File = File(fontDirectory, "fontset.json")
+        override fun buttonsLayoutConfigFile(): File = File(directory, "ButtonsLayout.json")
         override fun writeFontsetPathMap(pathMap: Map<String, List<String>>): Result<File> =
             Result.failure(UnsupportedOperationException())
     }
@@ -88,7 +105,12 @@ class DirectBootLayoutSyncTest {
     }
 
     private fun awaitContent(expected: String) = awaitCondition {
-        destination.isFile && destination.readText() == expected
+        try {
+            Files.newBufferedReader(destination.toPath()).use { it.readText() } == expected
+        } catch (_: FileSystemException) {
+            // The sync worker may be replacing this path while the test opens it.
+            false
+        }
     }
 
     @Test fun startupAndProfileChangesSyncWithoutShowingAKeyboard() {
@@ -218,6 +240,117 @@ class DirectBootLayoutSyncTest {
         Thread.sleep(150)
         assertEquals(calls, mount.calls.get())
         assertEquals(first, destination.readText())
+    }
+
+    private fun verifyConfigTargetRetargeting(syncActive: Boolean) {
+        val fontDirectory = File(root, "fonts").apply { mkdirs() }
+        val iconDirectory = File(root, ButtonIconFile.DIR).apply { mkdirs() }
+        write()
+        write("TextKeyboardLayout.custom.json", second)
+        val profile = if (syncActive) start().also { awaitContent(first) } else null
+        val provider = RetargetingProvider(config, fontDirectory)
+        val layouts = AtomicInteger()
+        ConfigProviders.provider = provider
+        ConfigProviders.addTextKeyboardLayoutListener { layouts.incrementAndGet() }
+        ConfigProviders.addFontsetListener { }
+        ConfigProviders.addButtonsLayoutListener { }
+        val configStarts = DirectoryFileObserverShadow.starts(config)
+        val fontStarts = DirectoryFileObserverShadow.starts(fontDirectory)
+        val iconStarts = DirectoryFileObserverShadow.starts(iconDirectory)
+
+        provider.layoutName = "TextKeyboardLayout.custom.json"
+        profile?.setValue("custom")
+        profile?.fireChange()
+        ConfigProviders.refreshConfigTargets()
+        if (syncActive) awaitContent(second)
+
+        val expectedConfigStarts = configStarts + if (syncActive) 0 else 1
+        assertEquals(expectedConfigStarts, DirectoryFileObserverShadow.starts(config))
+        assertEquals(fontStarts, DirectoryFileObserverShadow.starts(fontDirectory))
+        assertEquals(iconStarts, DirectoryFileObserverShadow.starts(iconDirectory))
+        ConfigProviders.refreshConfigTargets()
+        assertEquals(expectedConfigStarts, DirectoryFileObserverShadow.starts(config))
+        assertEquals(fontStarts, DirectoryFileObserverShadow.starts(fontDirectory))
+        assertEquals(iconStarts, DirectoryFileObserverShadow.starts(iconDirectory))
+        DirectoryFileObserverShadow.emit(config, FileObserver.CLOSE_WRITE, "TextKeyboardLayout.json")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(0, layouts.get())
+        DirectoryFileObserverShadow.emit(config, FileObserver.CLOSE_WRITE, "TextKeyboardLayout.custom.json")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, layouts.get())
+    }
+
+    @Test fun refreshConfigTargetsRetargetsLayoutWithoutRestartingUnrelatedWatchers() =
+        verifyConfigTargetRetargeting(syncActive = false)
+
+    @Test fun refreshConfigTargetsKeepsTheWatcherSharedWithDirectBootSync() =
+        verifyConfigTargetRetargeting(syncActive = true)
+
+    @Test fun inProgressModifyDoesNotNotifyBeforeWriteClose() {
+        write()
+        val fontDirectory = File(root, "fonts").apply { mkdirs() }
+        ConfigProviders.provider = RetargetingProvider(config, fontDirectory)
+        val layouts = AtomicInteger()
+        ConfigProviders.addTextKeyboardLayoutListener { layouts.incrementAndGet() }
+
+        DirectoryFileObserverShadow.emit(config, FileObserver.MODIFY, "TextKeyboardLayout.json")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(0, layouts.get())
+        DirectoryFileObserverShadow.emit(config, FileObserver.CLOSE_WRITE, "TextKeyboardLayout.json")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, layouts.get())
+    }
+
+    @Test fun newLayoutIsNotReadUntilWriteClose() {
+        config.mkdirs()
+        val source = File(config, "TextKeyboardLayout.json")
+        val snapshots = mutableListOf<String?>()
+        ConfigProviders.provider = TestProvider(config)
+        ConfigProviders.addTextKeyboardLayoutListener {
+            snapshots += ConfigProviders.readTextKeyboardLayout<JsonObject>()?.value?.toString()
+        }
+
+        source.writer().use { writer ->
+            DirectoryFileObserverShadow.emit(config, FileObserver.CREATE, source.name)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("Creating an empty target must not trigger a read", snapshots.isEmpty())
+            val split = first.length / 2
+            writer.write(first.substring(0, split))
+            writer.flush()
+            DirectoryFileObserverShadow.emit(config, FileObserver.MODIFY, source.name)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("A partial document must not trigger a read", snapshots.isEmpty())
+            writer.write(first.substring(split))
+        }
+        DirectoryFileObserverShadow.emit(config, FileObserver.CLOSE_WRITE, source.name)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(first), snapshots)
+    }
+
+    @Test fun movedLayoutNotifiesBothConsumersWithoutTargetCloseWrite() {
+        val source = write()
+        start()
+        awaitContent(first)
+        val snapshots = mutableListOf<String?>()
+        ConfigProviders.provider = TestProvider(config)
+        ConfigProviders.addTextKeyboardLayoutListener {
+            snapshots += ConfigProviders.readTextKeyboardLayout<JsonObject>()?.value?.toString()
+        }
+        val configStarts = DirectoryFileObserverShadow.starts(config)
+        val staged = write("TextKeyboardLayout.json.tmp", second)
+        for (event in listOf(FileObserver.CREATE, FileObserver.MODIFY, FileObserver.CLOSE_WRITE)) {
+            DirectoryFileObserverShadow.emit(config, event, staged.name)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(snapshots.isEmpty())
+        assertEquals(first, destination.readText())
+
+        Files.move(staged.toPath(), source.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        DirectoryFileObserverShadow.emit(config, FileObserver.MOVED_TO, source.name)
+        awaitContent(second)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(second), snapshots)
+        assertEquals(configStarts, DirectoryFileObserverShadow.starts(config))
     }
 
     @Test fun unrelatedLayoutsAndBackupFilesDoNotTriggerSnapshotReads() {

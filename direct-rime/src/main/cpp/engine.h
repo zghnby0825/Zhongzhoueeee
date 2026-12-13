@@ -37,9 +37,16 @@ struct Tab {
 };
 struct RawInput { std::string text; int caret; };
 
+struct EngineLog {
+#ifdef DIRECT_RIME_HAS_LOG_HANDLER
+    decltype(&RimeSetLogHandler) setHandler = nullptr;
+    void (*write)(RimeLogLevel, const char*) = nullptr;
+#endif
+};
+
 class Engine {
 public:
-    explicit Engine(RimeApi* api);
+    explicit Engine(RimeApi* api, EngineLog log = {});
     // minLogLevel is librime's min_log_level (0=INFO, 2=ERROR). The logger is process-wide,
     // so only the first start after a process launch can change it.
     void start(const std::string& shared, const std::string& user,
@@ -110,6 +117,8 @@ private:
     void readStatus(Snapshot& snapshot);
     int64_t captureInputStatistics(bool requested) const;
     void clearSession();
+    void bindSession(bool noLearning, bool reuse);
+    void configureLog(bool enable);
     void initialize(bool fullCheck);
     void acceptUsableDeployment();
     bool deploymentUsable();
@@ -135,12 +144,11 @@ private:
     void rememberOption(const std::string& option, bool value);
     static void notification(void* context, RimeSessionId, const char* type, const char* value);
     RimeApi* api_;
+    EngineLog log_;
     const std::thread::id owner_;
     bool started_ = false, setup_ = false, active_ = false;
     // Current input-type learning policy; it may change within one editor generation.
-    bool sessionNoLearning_ = false;
-    // One-way privacy taint: once a live editor used no-learning, never reuse that runtime.
-    bool sessionHadNoLearning_ = false;
+    std::atomic<bool> sessionNoLearning_{false}; // Also read on librime log callback threads.
     enum class SyncResult { Idle, Waiting, Succeeded, Failed };
     std::atomic<SyncResult> syncResult_{SyncResult::Idle};
     std::atomic<bool> deployFailed_{false};

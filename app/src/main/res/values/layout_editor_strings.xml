@@ -25,6 +25,13 @@
     <string name="layout_editor_content">内容</string>
     <string name="layout_editor_actions">动作</string>
     <string name="layout_editor_appearance">外观</string>
+    <string name="layout_editor_icon_slot">图标槽位</string>
+    <string name="layout_editor_icon_slot_hint">选取或输入槽位名，留空使用按键默认外观</string>
+    <string name="layout_editor_icon_slot_reference">内置示意</string>
+    <string name="layout_editor_icon_slot_disabled">图标分类已关闭</string>
+    <string name="layout_editor_icon_slot_missing">暂无图形</string>
+    <string name="layout_editor_icon_slot_text">文字槽位 · 按键使用默认外观</string>
+    <string name="layout_editor_icon_slot_invalid">图形不可用</string>
     <string name="layout_editor_done">完成</string>
     <string name="layout_editor_advanced">完整按键设置</string>
     <string name="layout_editor_key_title">第 %1$d 行 · 第 %2$d 键</string>

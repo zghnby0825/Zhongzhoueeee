@@ -3,11 +3,19 @@ package org.fcitx.fcitx5.android.ui.main.settings.theme
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.Looper
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.view.menu.MenuBuilder
+import androidx.core.view.forEach
+import kotlinx.coroutines.runBlocking
 import org.fcitx.fcitx5.android.FcitxApplication
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.theme.Theme
+import org.fcitx.fcitx5.android.data.theme.ThemeFamily
+import org.fcitx.fcitx5.android.data.theme.ThemeFilesManager
+import org.fcitx.fcitx5.android.data.theme.ThemeManager
 import org.fcitx.fcitx5.android.data.theme.ThemePreset
+import org.fcitx.fcitx5.android.data.prefs.SplitKeyboardStateManager
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.editor.EditorApplicationShadow
 import org.junit.Assert.*
 import org.junit.Test
@@ -15,6 +23,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.util.ReflectionHelpers
@@ -22,6 +31,52 @@ import org.robolectric.util.ReflectionHelpers
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = FcitxApplication::class, shadows = [EditorApplicationShadow::class])
 class ThemeEditorStateTest {
+
+    @Test fun generatedCounterpartSavesImmediatelyAfterRecreationAndPairsWithItsSource() {
+        val context = RuntimeEnvironment.getApplication()
+        SplitKeyboardStateManager.init(context)
+        val original = ThemePreset.PixelLight.deriveCustomNoBackground("Industrial Orange Light")
+        ThemeManager.saveTheme(original)
+        val draft = runBlocking { ThemeManager.createCounterpartDraft(original) }
+        assertEquals("Industrial Orange·深色", draft.name)
+        assertTrue(draft.isDark)
+        val contract = CustomThemeActivity.Contract()
+        val intent = contract.createIntent(context, CustomThemeActivity.EditorInput.Draft(draft))
+        val first = Robolectric.buildActivity(CustomThemeActivity::class.java, intent).setup()
+        val state = Bundle()
+        first.pause().saveInstanceState(state).stop().destroy()
+        assertNull(ThemeManager.getTheme(draft.name))
+        val restored = Robolectric.buildActivity(CustomThemeActivity::class.java, intent).setup(state)
+        try {
+            val editor = restored.get()
+            val menu = MenuBuilder(editor)
+            editor.onCreateOptionsMenu(menu)
+            val save = (0 until menu.size()).map(menu::getItem).single { it.title == editor.getString(R.string.save) }
+            assertTrue(save.isEnabled)
+            menu.forEach { assertNotEquals(editor.getString(R.string.delete), it.title) }
+            assertTrue(menu.performItemAction(save, 0))
+            val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(8)
+            while (!editor.isFinishing && System.nanoTime() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            val result = contract.parseResult(shadowOf(editor).resultCode, shadowOf(editor).resultIntent)
+            assertEquals(CustomThemeActivity.BackgroundResult.Created(draft), result)
+            val family = ThemeFamily.group(ThemeFilesManager.listThemes()).single { it.displayName == "Industrial Orange" }
+            assertEquals(original, family.light)
+            assertEquals(draft, family.dark)
+        } finally { restored.pause().stop().destroy() }
+    }
+
+    @Test fun newColorDraftCannotReplaceAThemeCreatedAfterTheEditorOpened() {
+        val first = ThemePreset.PixelLight.deriveCustomNoBackground("Same name")
+        ThemeFilesManager.saveThemeFiles(first)
+        val competing = ThemePreset.PixelDark.deriveCustomNoBackground(first.name)
+        assertThrows(IllegalArgumentException::class.java) {
+            ThemeFilesManager.saveEditedTheme(competing, null, null, requireNewName = true)
+        }
+        assertEquals(first, ThemeFilesManager.listThemes().single { it.name == first.name })
+    }
 
     @Test fun dedicatedColorEditorRestoresArgbAndExplicitTransparentAlpha() {
         val context = RuntimeEnvironment.getApplication()

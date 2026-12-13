@@ -118,8 +118,12 @@ class KeyboardWindow : InputWindow.SimpleInputWindow<KeyboardWindow>(KeyboardWin
         val keyboard = when (name) {
             // Seed the instance with the current input method so its first layout pass already
             // resolves the custom layout instead of building the default one twice.
-            TextKeyboard.Name -> TextKeyboard(context, theme, TextKeyboard.ime)
-            NumberKeyboard.Name -> NumberKeyboard(context, theme)
+            TextKeyboard.Name -> org.fcitx.fcitx5.android.utils.P4ViewTiming.span("view.keyboard.construct", "TextKeyboard") {
+                TextKeyboard(context, theme, TextKeyboard.ime)
+            }
+            NumberKeyboard.Name -> org.fcitx.fcitx5.android.utils.P4ViewTiming.span("view.keyboard.construct", "NumberKeyboard") {
+                NumberKeyboard(context, theme)
+            }
             else -> return null
         }
         keyboards[name] = keyboard
@@ -340,11 +344,14 @@ class KeyboardWindow : InputWindow.SimpleInputWindow<KeyboardWindow>(KeyboardWin
         val startedAt = SystemClock.elapsedRealtime()
         // Make the current IME available before TextKeyboard's constructor builds its layout,
         // avoiding an initial default layout followed by an immediate custom-layout rebuild.
-        val currentIme = fcitx.runImmediately { inputMethodEntryCached }
+        val initialDisplayFrame = fcitx.runImmediately {
+            inputMethodEntryCached to inputPanelCached
+        }
+        val currentIme = initialDisplayFrame.first
         inputLifecycleTracker.resetInputMethod(currentIme)
         syncCurrentInputMethod(currentIme)
         keyboardView = context.frameLayout(R.id.keyboard_view)
-        attachLayout(TextKeyboard.Name)
+        attachLayout(TextKeyboard.Name, initialDisplayFrame)
         preloadFontsForKeyboard()
         Logx.i(LogTag.ColdStart, "KeyboardWindow.onCreateView duration=${SystemClock.elapsedRealtime() - startedAt}ms")
         return keyboardView
@@ -360,14 +367,23 @@ class KeyboardWindow : InputWindow.SimpleInputWindow<KeyboardWindow>(KeyboardWin
     }
 
     private fun attachLayout(target: String) {
+        attachLayout(target, null)
+    }
+
+    private fun attachLayout(
+        target: String,
+        initialDisplayFrame: Pair<InputMethodEntry, FcitxEvent.InputPanelEvent.Data>?
+    ) {
         currentKeyboardName = target
         // Publish the input method before creating/seeding the keyboard: getOrCreateKeyboard
         // may construct a fresh TextKeyboard whose first layout pass must already see the
         // freshest input method instead of a stale or absent companion mirror.
-        val attachIme = fcitx.runImmediately { inputMethodEntryCached }
+        val (attachIme, initialPanelData) = initialDisplayFrame ?: fcitx.runImmediately {
+            inputMethodEntryCached to inputPanelCached
+        }
         // Seed the panel snapshot once per attach (low frequency, unlike onCandidateUpdate)
         // so aux actions are correct even before the first InputPanelEvent arrives.
-        lastPanelData = fcitx.runImmediately { inputPanelCached }
+        lastPanelData = initialPanelData
         syncCurrentInputMethod(attachIme)
         getOrCreateKeyboard(target)?.let {
             it.keyActionListener = keyActionListener
@@ -877,11 +893,11 @@ class KeyboardWindow : InputWindow.SimpleInputWindow<KeyboardWindow>(KeyboardWin
     override fun onCandidateUpdate(data: FcitxEvent.CandidateListEvent.Data) {
         candidateEmpty = data.candidates.isEmpty()
         updateCompositionState()
-        // Use the panel snapshot broadcast to us rather than
-        // `fcitx.runImmediately { inputPanelCached }`: runImmediately is runBlocking on the
-        // fcitx single-thread dispatcher, and this callback fires on every keystroke, so it
-        // stalled the main thread behind whatever fcitx was doing (dictionary lookups,
-        // config reloads) — visible as typing lag and, on slow devices, an ANR.
+        // Use the panel snapshot broadcast to us rather than re-reading inputPanelCached in this
+        // per-keystroke callback: the broadcast data stays in the same publication stream as the
+        // candidate update, while a fresh cache read can observe a newer panel publication. Before
+        // immediate reads were restricted to published state, this path could also wait behind
+        // owner work such as dictionary lookups/config reloads, visible as typing lag or an ANR.
         val auxActions = parseAuxActions(lastPanelData)
         if (auxActions != lastAuxActions) {
             lastAuxActions = auxActions

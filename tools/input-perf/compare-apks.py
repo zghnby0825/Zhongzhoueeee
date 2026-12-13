@@ -51,8 +51,7 @@ source_hash = checksum(args.wanxiang) if args.wanxiang else None
 
 def stage(label, apk, tests):
     package = identities[label]['package']
-    command('install', '-r', str(apk))
-    command('install', '-r', str(tests))
+    device.install_pair(identities[label], apk, tests)
     command('shell', 'run-as', package, 'mkdir', '-p', 'files')
     if args.wanxiang:
         existing = command('shell', 'run-as', package, 'sha256sum', 'files/wanxiang-perf.zip', check=False)

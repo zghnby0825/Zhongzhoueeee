@@ -4,12 +4,11 @@
  */
 package org.fcitx.fcitx5.android.data.theme
 
+import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+import org.fcitx.fcitx5.android.input.config.UserConfigFiles
+
 /**
- * 成套主题：一个主题 + 配套的键盘布局 + 配套的图标主题，外加可选的按键副字体。
- *
- * 关联按主题名登记在代码里，而不是写进主题 JSON：布局、图标主题与字体是各自独立的文件，
- * 导出/分享主题时它们不会跟着走，写进 JSON 只会得到一条指向不存在资源的悬空引用。
- * 主题被用户复制或改名后不再成套，这也是期望的行为——副本不是内置套装。
+ * 水彩和普蓝的皮肤包绑定图标与按键副字体。配套布局和操作键形状由用户另行选择。
  */
 object ThemeKits {
 
@@ -50,4 +49,11 @@ object ThemeKits {
 
     /** 该主题的配套资源；为 null 表示它只是一套配色。 */
     fun kitOf(theme: Theme): Kit? = kits[theme.name]
+
+    fun applyLayout(kit: Kit) {
+        if (UserConfigFiles.textKeyboardLayoutJson(kit.layoutProfile)?.isFile == true) {
+            AppPrefs.getInstance().keyboard.textKeyboardLayoutProfile.setValue(kit.layoutProfile)
+        }
+        kit.specialKeyOvalShape?.let { ThemeManager.prefs.specialKeyOvalShape.setValue(it) }
+    }
 }

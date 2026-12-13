@@ -587,7 +587,27 @@ bool Snapshot::canCachePresentation() const {
     return true;
 }
 
-Engine::Engine(RimeApi* api) : api_(api), owner_(std::this_thread::get_id()) {}
+Engine::Engine(RimeApi* api, EngineLog log) : api_(api), log_(log), owner_(std::this_thread::get_id()) {}
+void Engine::configureLog(bool enable) {
+#ifdef DIRECT_RIME_HAS_LOG_HANDLER
+    if (!log_.setHandler || !log_.write) return;
+    if (!enable) {
+        log_.setHandler(nullptr, nullptr);
+        return;
+    }
+    log_.setHandler([](void* context, RimeLogLevel level, const char*, int, const char* message) {
+        const auto& engine = *static_cast<Engine*>(context);
+        if (engine.sessionNoLearning_.load()) {
+            if (level != RIME_LOG_FATAL) return;
+            message = "Fatal engine error during private input";
+        }
+        engine.log_.write(level, message ? message : "");
+    }, this);
+#else
+    (void)enable;
+    (void)log_;
+#endif
+}
 void Engine::owner() const {
     if (owner_ != std::this_thread::get_id()) throw std::logic_error("librime thread owner violated");
 }
@@ -676,8 +696,15 @@ void Engine::initialize(bool fullCheck) {
     // librime applies min_log_level in setup(), which runs once per process; a later start
     // cannot change it, so the developer switch takes effect after the app restarts.
     traits.log_dir = ""; traits.min_log_level = minLogLevel_;
-    if (!setup_) { api_->setup(&traits); setup_ = true; }
-    api_->initialize(&traits);
+    sessionNoLearning_ = false;
+    configureLog(true);
+    try {
+        if (!setup_) { api_->setup(&traits); setup_ = true; }
+        api_->initialize(&traits);
+    } catch (...) {
+        configureLog(false);
+        throw;
+    }
     started_ = true;
     saveOptionsLoaded_ = false; // a deployment can change switcher/save_options
     api_->set_notification_handler(notification, this);
@@ -701,6 +728,7 @@ void Engine::stop() {
     session_ = 0; active_ = false; sessionProgram_.clear(); tabs_.clear();
     api_->set_notification_handler(nullptr, nullptr);
     api_->finalize(); started_ = false;
+    configureLog(false);
 }
 Gate Engine::gate(int64_t generation) const {
     if (generation != generation_) return Stale;
@@ -716,6 +744,9 @@ void Engine::clearSession() {
     invalidateStatusCache();
     if (!session_) return;
     // Never learn or deliver unfinished input from the previous editor.
+    const bool sensitive = sessionNoLearning_.exchange(true);
+    const bool alreadyPrivate = api_->get_option(session_, "private_mode");
+    if (!alreadyPrivate) api_->set_option(session_, "private_mode", true);
     api_->set_option(session_, "_no_learning", true);
     api_->clear_composition(session_);
     if (RIME_API_AVAILABLE(api_, clear_tabs)) api_->clear_tabs(session_);
@@ -724,6 +755,35 @@ void Engine::clearSession() {
         ScopeExit cleanup([&] { api_->free_commit(&commit); });
     }
     tabs_.clear();
+    if (!sensitive && !alreadyPrivate) api_->set_option(session_, "private_mode", false);
+    sessionNoLearning_ = sensitive;
+}
+void Engine::bindSession(bool noLearning, bool reuse) {
+    active_ = false;
+    if (noLearning) sessionNoLearning_ = true;
+    if (reuse) {
+        Trace reuseTrace("rime.direct.reuse_session");
+        clearSession(); ++sessionsReused_;
+    } else {
+        if (session_) { clearSession(); api_->destroy_session(session_); }
+        session_ = 0;
+        if (!schemas().empty()) {
+            Trace createTrace("rime.direct.create_session");
+            session_ = api_->create_session();
+            if (session_) ++sessionsCreated_;
+        }
+    }
+    if (!session_) return;
+    // A normal editor may have its own private_mode switch or schema reset.
+    // The host forces it only on a dedicated sensitive session.
+    if (noLearning) api_->set_option(session_, "private_mode", true);
+    api_->set_option(session_, "_no_learning", noLearning);
+    sessionNoLearning_ = noLearning;
+    api_->set_property(session_, "client_app", sessionProgram_.c_str());
+    applyInputTypePreference();
+    primeUserOptionCache();
+    active_ = true;
+    flushNotifiedSaveOptions();
 }
 Snapshot Engine::begin(int64_t generation, const std::string& program, bool noLearning,
                        bool reuseAcrossApps) {
@@ -731,6 +791,7 @@ Snapshot Engine::begin(int64_t generation, const std::string& program, bool noLe
     owner();
     timing_.fill(0);
     if (generation <= generation_) { Snapshot s; s.generation = generation; s.gate = Stale; return s; }
+    if (noLearning) sessionNoLearning_ = true;
     clearStroke();
     strokeSuppressedReleases_.clear();
     invalidateStatusCache();
@@ -743,34 +804,10 @@ Snapshot Engine::begin(int64_t generation, const std::string& program, bool noLe
         // Ordinary editors may share one session when requested; sensitive boundaries
         // still always reconstruct the native runtime in both directions.
         const bool sameEditorProgram = !program.empty() && program == sessionProgram_;
-        const bool reuse = session_ && !noLearning && !sessionHadNoLearning_ &&
+        const bool reuse = session_ && !noLearning && !sessionNoLearning_ &&
             (sameEditorProgram || reuseAcrossApps) && api_->find_session(session_);
-        if (reuse) {
-            Trace reuseTrace("rime.direct.reuse_session");
-            clearSession(); ++sessionsReused_;
-        } else {
-            if (session_) { clearSession(); api_->destroy_session(session_); }
-            session_ = 0;
-            if (!schemas().empty()) {
-                Trace createTrace("rime.direct.create_session");
-                session_ = api_->create_session();
-                if (session_) {
-                    ++sessionsCreated_;
-                    sessionHadNoLearning_ = false;
-                }
-            }
-        }
-        if (session_) {
-            sessionProgram_ = program;
-            sessionNoLearning_ = noLearning;
-            if (noLearning) sessionHadNoLearning_ = true;
-            api_->set_option(session_, "_no_learning", noLearning);
-            api_->set_property(session_, "client_app", program.c_str());
-            applyInputTypePreference();
-            primeUserOptionCache();
-            active_ = true;
-            flushNotifiedSaveOptions();
-        }
+        sessionProgram_ = program;
+        bindSession(noLearning, reuse);
       } }
     return snapshot(generation);
 }
@@ -846,6 +883,16 @@ Snapshot Engine::action(int64_t generation, int64_t revision, int action, int in
     timing_.fill(0);
     if (gate(generation) != Ready) return snapshot(generation);
     if (revision != revision_) { Snapshot s; s.generation = generation; s.gate = Stale; return s; }
+    // Editor policy changes must also apply when the filtered candidate menu is stale.
+    if (action == 18) {
+        const bool privateInput = index != 0;
+        if (privateInput != sessionNoLearning_) {
+            // Commit history and plugin state live longer than the composition.
+            ++optionsRevision_;
+            bindSession(privateInput, false);
+        }
+        return snapshot(generation);
+    }
     const auto inputStatistics = captureInputStatistics(statistics);
     if (!strokeSequence_.empty() && !strokeRootMatches()) {
         clearStroke();
@@ -905,10 +952,8 @@ Snapshot Engine::action(int64_t generation, int64_t revision, int action, int in
     case 6: setOption("ascii_mode", !api_->get_option(session_, "ascii_mode")); break;
     case 7: if (RIME_API_AVAILABLE(api_, clear_tabs)) api_->clear_tabs(session_); break;
     case 8:
-        setOption(value, index != 0);
-        if (value == "_no_learning") {
-            sessionNoLearning_ = index != 0;
-            if (index != 0) sessionHadNoLearning_ = true;
+        if (value != "_no_learning" && (value != "private_mode" || !sessionNoLearning_)) {
+            setOption(value, index != 0);
         }
         break;
     case 9: if (index >= 0 && RIME_API_AVAILABLE(api_, set_caret_pos)) api_->set_caret_pos(session_, index); break;
@@ -1070,6 +1115,11 @@ Snapshot Engine::snapshot(int64_t generation, bool handled, int64_t inputStatist
         if (strokeRoot_ || !strokeSequence_.empty() || strokeAvailable_) clearStroke();
         s.strokeEpoch = strokeEpoch_;
         return s; // Gated keys are always swallowed, including release.
+    }
+    // A schema switch can reset options inside process_key as well as select_schema.
+    if (sessionNoLearning_) {
+        if (!api_->get_option(session_, "private_mode")) api_->set_option(session_, "private_mode", true);
+        if (!api_->get_option(session_, "_no_learning")) api_->set_option(session_, "_no_learning", true);
     }
     s.inputStatistics = inputStatistics;
     RimeCommit commit{}; RIME_STRUCT_INIT(RimeCommit, commit);

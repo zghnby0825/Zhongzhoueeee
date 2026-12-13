@@ -128,7 +128,7 @@ class NumericMacroDeliveryTest {
             val connection = object : FcitxConnection {
                 override val interactiveDispatcher = null
                 override val lifecycleScope = scope
-                override fun <T> runImmediately(block: suspend FcitxAPI.() -> T): T = runBlocking { block(api) }
+                override fun <T> runImmediately(block: org.fcitx.fcitx5.android.core.FcitxImmediateState.() -> T): T = runBlocking { block(api) }
                 override suspend fun <T> runOnReady(block: suspend FcitxAPI.() -> T): T = block(api)
                 override fun runIfReady(block: suspend FcitxAPI.() -> Unit) = Unit
             }
@@ -338,7 +338,7 @@ class NumericMacroDeliveryTest {
         }
     }
 
-    @Test fun heldKeysAndShiftKeepPhysicalLetterTaps() {
+    @Test fun heldKeysStayPhysicalAndOneShotShiftAppliesToBothLetterEvents() {
         withKeyboard(InputType.TYPE_CLASS_TEXT, letterLayout()) { keyboard, service, editor, events ->
             NumericMacroConnectionShadow.connection = editor
             val held = KeyRef.Fcitx("b")
@@ -353,16 +353,35 @@ class NumericMacroDeliveryTest {
             events.clear()
             runAction(keyboard, KeyAction.CapsAction(lock = false))
             click(keyboard, 'A')
-            runQueuedKeys(service, 4)
-            val shift = FcitxKeyMapping.FcitxKey_Shift_L
-            assertEquals(listOf(shift, 'A'.code, 'A'.code, shift), events.map { it.data.sym.sym })
-            assertEquals(listOf(false, false, true, true), events.map { it.data.up })
-            assertTrue(events.none { it.data.states.virtual })
+            runQueuedKeys(service, 2)
+            assertEquals(listOf('A'.code, 'A'.code), events.map { it.data.sym.sym })
+            assertEquals(listOf(false, true), events.map { it.data.up })
+            assertTrue(events.all { it.data.states.virtual && it.data.states.shift })
+            deliver(service, events)
+            assertEquals("A", editor.text.toString())
 
             events.clear()
             click(keyboard, 'A')
             runQueuedKeys(service, 1)
             assertTrue(events.single().data.states.virtual)
+        }
+    }
+
+    @Test fun ctrlLetterShortcutWithCapsLockKeepsPhysicalModifierAndEditorDelivery() {
+        withKeyboard(InputType.TYPE_CLASS_TEXT, letterLayout()) { keyboard, service, editor, events ->
+            NumericMacroConnectionShadow.connection = editor
+            ReflectionHelpers.setField(service, "simulatedCapsLockOn", true)
+            val shortcut = MacroStep.Shortcut(listOf(KeyRef.Fcitx("Ctrl_L")), KeyRef.Fcitx("a"))
+            runAction(keyboard, MacroAction(listOf(shortcut)))
+            runQueuedKeys(service, 4)
+            assertEquals(listOf(FcitxKeyMapping.FcitxKey_Control_L, 'a'.code, 'a'.code, FcitxKeyMapping.FcitxKey_Control_L),
+                events.map { it.data.sym.sym })
+            assertTrue(events.none { it.data.states.virtual })
+            deliver(service, events)
+            val letters = editor.events.filter { it.keyCode == KeyEvent.KEYCODE_A }
+            assertEquals(listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP), letters.map { it.action })
+            assertTrue(letters.all { it.isCtrlPressed })
+            assertTrue(editor.text.isEmpty())
         }
     }
 

@@ -86,7 +86,7 @@ class ClipboardEditorPanelTest {
         service.editorSession.start(EditorSessionTracker.Editor("fixture.app", 1, 1, 0), false)
         service.fcitx = object : FcitxConnection {
             override val lifecycleScope get() = engineJobs
-            override fun <T> runImmediately(block: suspend FcitxAPI.() -> T): T = error("Native runtime is not part of this editor test")
+            override fun <T> runImmediately(block: org.fcitx.fcitx5.android.core.FcitxImmediateState.() -> T): T = error("Native runtime is not part of this editor test")
             override suspend fun <T> runOnReady(block: suspend FcitxAPI.() -> T): T = error("Native runtime is not part of this editor test")
             override fun runIfReady(block: suspend FcitxAPI.() -> Unit) = Unit
         }

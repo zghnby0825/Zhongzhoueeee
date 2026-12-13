@@ -2,12 +2,12 @@
 package org.fcitx.fcitx5.android.input.voice.js
 
 import com.dokar.quickjs.QuickJs
-import com.dokar.quickjs.binding.asyncFunction
-import com.dokar.quickjs.binding.function
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -23,7 +23,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okio.utf8Size
 
@@ -40,6 +39,11 @@ internal data class JsServiceDescriptor(
     val version: Int,
     val label: String,
     val description: String,
+    val permissions: List<String> = emptyList(),
+    val input: JsonObject? = null,
+    val output: JsonObject? = null,
+    /** null means absent; an empty list explicitly disables keyboard exposure. */
+    val inputModes: List<JsServiceInputMode>? = null,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("pluginId", pluginId)
@@ -49,11 +53,15 @@ internal data class JsServiceDescriptor(
         put("version", JsonPrimitive(version))
         put("label", label)
         put("description", description)
+        put("permissions", JsonArray(permissions.map(::JsonPrimitive)))
+        input?.let { put("input", it) }
+        output?.let { put("output", it) }
+        inputModes?.let { put("inputModes", JsonArray(it.map(JsServiceInputMode::toJson))) }
     }
 }
 
 /**
- * 插件间文字服务（目前只有 `text.translate` 一个约定）的发现与调用。
+ * 版本化插件服务的发现与隔离调用。
  *
  * 发现：每个已安装脚本在自己的 QuickJS 里跑一次顶层代码，读 `__servicesJson()`。
  * 调用：为服务提供方单独起一个 QuickJS，**不**共用调用方的实例——两个插件共享堆就等于
@@ -71,7 +79,7 @@ internal object JsVoiceServices {
 
     private val lock = Mutex()
 
-    private data class Catalog(val revision: Long, val descriptors: List<JsServiceDescriptor>)
+    private data class Catalog(val revision: Long, val locale: String, val descriptors: List<JsServiceDescriptor>)
     @Volatile
     private var cached: Catalog? = null
 
@@ -103,6 +111,12 @@ internal object JsVoiceServices {
         } finally { synchronized(sourceLock) { activeCalls -= job } }
     }
 
+    /** Commit a small consent mutation only while its source snapshot is still current. */
+    fun <T> withSourceRevision(revision: Long, block: () -> T): T = synchronized(sourceLock) {
+        check(revision == sourceRevision) { "Service source changed; start a new session" }
+        block()
+    }
+
     /** 读单个脚本声明的服务。脚本坏掉时返回空表，由调用方决定是「没有服务」还是报错。 */
     suspend fun discover(
         script: String,
@@ -114,7 +128,20 @@ internal object JsVoiceServices {
         return try {
             JsVoiceStubNatives.install(js, locale)
             JsVoiceRuntime.initialize(js, JsVoicePrelude.SOURCE + "\n" + script)
-            parseServices(js.evaluate<String>("__servicesJson()"), pluginId, pluginLabel)
+            val descriptors = parseServices(JsVoiceRuntime.withAppExecution(js) {
+                js.evaluate<String>("__servicesJson()")
+            }, pluginId, pluginLabel)
+            if (descriptors.none { it.serviceId == "text.translate" && it.version == 1 && it.inputModes == null }) {
+                descriptors
+            } else {
+                val fields = JsVoiceFields.parse(JsVoiceRuntime.withAppExecution(js) {
+                    js.evaluate<String>("__describe(" + JsonPrimitive(locale) + ")")
+                })
+                descriptors.map { descriptor ->
+                    if (descriptor.serviceId != "text.translate" || descriptor.version != 1 || descriptor.inputModes != null) descriptor
+                    else descriptor.copy(inputModes = JsServiceInputMode.legacyTranslation(descriptor, fields))
+                }
+            }
         } finally {
             runCatching { js.close() }
         }
@@ -132,42 +159,74 @@ internal object JsVoiceServices {
     }
 
     private suspend fun load(locale: String): List<JsServiceDescriptor> {
-        cached?.takeIf { it.revision == sourceRevision }?.let { return it.descriptors }
+        cached?.takeIf { it.revision == sourceRevision && it.locale == locale }?.let { return it.descriptors }
         return lock.withLock {
-            cached?.takeIf { it.revision == sourceRevision }?.let { return@withLock it.descriptors }
+            cached?.takeIf { it.revision == sourceRevision && it.locale == locale }?.let { return@withLock it.descriptors }
             val revision = sourceRevision
-            val out = mutableListOf<JsServiceDescriptor>()
-            JsVoiceProviders.all().forEach { spec ->
-                // 一个脚本的服务声明坏了不该拖垮整张目录：跳过它，别的插件照常可选。
-                val found = runCatching {
-                    discover(JsVoiceProviders.readScript(spec), spec.id, spec.label, locale)
-                }.getOrNull().orEmpty()
-                out += found
+            val out = collectCatalog(JsVoiceProviders.all()) { spec ->
+                discover(JsVoiceProviders.readScript(spec), spec.id, spec.label, locale)
             }
-            out.also { if (revision == sourceRevision) cached = Catalog(revision, it) }
+            out.also { if (revision == sourceRevision) cached = Catalog(revision, locale, it) }
         }
     }
 
-    private fun parseServices(raw: String?, pluginId: String, pluginLabel: String): List<JsServiceDescriptor> =
+    /** Discover each provider independently while preserving cancellation of the caller. */
+    internal suspend fun collectCatalog(
+        specs: List<JsVoiceProviders.Spec>,
+        discoverProvider: suspend (JsVoiceProviders.Spec) -> List<JsServiceDescriptor>,
+    ): List<JsServiceDescriptor> {
+        val out = mutableListOf<JsServiceDescriptor>()
+        specs.forEach { spec ->
+            // 一个脚本的服务声明坏了不该拖垮整张目录：跳过它，别的插件照常可选。
+            val found = try {
+                discoverProvider(spec)
+            } catch (_: TimeoutCancellationException) {
+                // A provider's own deadline is a discovery failure. An outer deadline or
+                // caller cancellation must still escape instead of returning partial data.
+                currentCoroutineContext().ensureActive()
+                emptyList()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                emptyList()
+            }
+            out += found
+        }
+        return out
+    }
+
+    internal fun parseServices(raw: String?, pluginId: String, pluginLabel: String): List<JsServiceDescriptor> =
         runCatching { Json.parseToJsonElement(raw ?: "[]").jsonArray }.getOrNull()?.mapNotNull { element ->
-            val obj = element as? JsonObject ?: return@mapNotNull null
-            val serviceId = obj.text("id")
-            if (serviceId.isBlank()) return@mapNotNull null
-            val version = obj["version"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-            JsServiceDescriptor(
-                pluginId = pluginId,
-                pluginLabel = pluginLabel,
-                serviceId = serviceId,
-                version = version,
-                label = obj.text("label"),
-                description = obj.text("description"),
-            )
+            runCatching {
+                val obj = element as? JsonObject ?: return@mapNotNull null
+                val serviceId = obj.text("id")
+                if (serviceId.isBlank()) return@mapNotNull null
+                val version = (obj["version"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+                    ?.takeIf { it > 0 } ?: return@mapNotNull null
+                fun schema(key: String): JsonObject? = obj[key]?.takeUnless { it == JsonNull }?.let {
+                    it as? JsonObject ?: error("Invalid service schema")
+                }?.also(JsServiceSchema::declaration)
+                val permissions = obj["permissions"]?.let { declared ->
+                    val array = declared as? JsonArray ?: error("Invalid service permissions")
+                    array.map {
+                        (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content
+                            ?: error("Invalid service permission")
+                    }
+                }.orEmpty()
+                require(permissions.all { it == "network.request" }) { "Unsupported service permission" }
+                val descriptor = JsServiceDescriptor(
+                    pluginId = pluginId, pluginLabel = pluginLabel, serviceId = serviceId, version = version,
+                    label = obj.text("label"), description = obj.text("description"),
+                    permissions = permissions, input = schema("input"), output = schema("output"),
+                )
+                descriptor.copy(inputModes = JsServiceInputMode.parse(obj["inputModes"], descriptor))
+            }.getOrNull()
         }.orEmpty()
 
     /**
      * 在服务提供方自己的 QuickJS 里执行一次 `handle(context)`。
      *
-     * 返回 JSON 文本：调用方把它当作结果对象的序列化形式，`{}` 表示空对象。
+     * 返回经声明 schema 校验的 JSON 对象文本；无对象返回值同样视为调用失败。
      * [http] 由宿主按提供方的域名授权构造；服务会话本身不允许再发起嵌套调用。
      */
     suspend fun invoke(
@@ -179,39 +238,63 @@ internal object JsVoiceServices {
         settings: Map<String, String>,
         catalogJson: String,
         http: (suspend (JsonObject) -> String)? = null,
+        timeoutMs: Long = CALL_TIMEOUT_MS,
+        ensureCurrent: suspend () -> Unit = {},
     ): String {
+        require(timeoutMs in 1..JsVoiceRuntime.APP_CALLBACK_MS) { "Invalid service timeout" }
+        JsServiceSchema.validate(input, null, "input")
         require(input.toString().utf8Size() <= MAX_INPUT_BYTES) { "Service input exceeds its limit" }
         val js: QuickJs = JsVoiceRuntime.create()
         return try {
             JsVoiceStubNatives.install(js, locale, JsHostSession.SERVICE)
-            js.function("__n_servicesCatalog") { catalogJson }
-            js.asyncFunction("__n_serviceCall") { _ ->
+            js.hostFunction("__n_servicesCatalog") { catalogJson }
+            js.hostAsyncFunction("__n_serviceCall") { _ ->
                 throw IllegalStateException("Nested service calls are not supported")
             }
-            if (http != null) {
-                js.asyncFunction("__n_appHttp") { args -> http(parseOptions(text(args, 0))) }
-            }
+            // Initialization keeps the inert describe bindings: top-level code cannot send data.
             JsVoiceRuntime.initialize(js, JsVoicePrelude.SOURCE + "\n" + script)
-            val declared = parseServices(js.evaluate<String>("__servicesJson()"), "", "")
-            if (declared.none { it.serviceId == serviceId && it.version == version }) {
-                throw IllegalStateException("Service is not provided by this plugin: " + serviceId)
+            val declared = parseServices(JsVoiceRuntime.withAppExecution(js) {
+                js.evaluate<String>("__servicesJson()")
+            }, "", "")
+            val descriptor = declared.firstOrNull { it.serviceId == serviceId && it.version == version }
+                ?: throw IllegalStateException("Service is not provided by this plugin: " + serviceId)
+            JsServiceSchema.validate(input, descriptor.input, "input")
+            if (http != null) {
+                js.hostAsyncFunction("__n_appHttp") { args ->
+                    ensureCurrent()
+                    check("network.request" in descriptor.permissions) { "Service does not declare network.request" }
+                    http(parseOptions(text(args, 0))).also { ensureCurrent() }
+                }
             }
-            js.evaluationTimeoutMillis = CALL_TIMEOUT_MS
+            installJsAppDelay(js, ensureCurrent)
+            ensureCurrent()
+            val appExecution = timeoutMs > CALL_TIMEOUT_MS
+            if (appExecution) JsVoiceRuntime.prepareAppCallbacks(js)
+            else js.evaluationTimeoutMillis = timeoutMs
             val arg = buildJsonObject {
                 put("serviceId", serviceId)
                 put("version", JsonPrimitive(version))
                 put("input", input)
                 put("settings", buildJsonObject { settings.forEach { (key, value) -> put(key, value) } })
             }
+            val evaluate: suspend (String) -> String? = { code ->
+                if (appExecution) JsVoiceRuntime.withAppExecution(js) { js.evaluate<String>(code) }
+                else js.evaluate<String>(code)
+            }
             val outcome = JsVoiceInvoker.call(
-                evaluate = { code -> js.evaluate<String>(code) },
+                evaluate = evaluate,
                 name = "service",
                 argJson = arg.toString(),
-                timeoutMs = CALL_TIMEOUT_MS,
+                timeoutMs = timeoutMs,
+                cleanupEvaluate = { code ->
+                    if (appExecution && JsVoiceRuntime.isAppExecutionPoisoned(js)) null else evaluate(code)
+                },
             )
             outcome.error?.let { throw IllegalStateException(it) }
-            val result = outcome.result
-            if (result == null || result is JsonNull) "{}" else result.toString()
+            val result = JsServiceSchema.validate(outcome.result, descriptor.output, "output")
+            require(result.toString().utf8Size() <= MAX_INPUT_BYTES) { "Service output exceeds its limit" }
+            ensureCurrent()
+            result.toString()
         } finally {
             runCatching { js.close() }
         }
@@ -287,28 +370,15 @@ internal class JsVoiceServiceBinding(
         if (grants[ServiceKey(serviceId, version)]?.contains(providerId) != true) {
             throw IllegalStateException("Service provider is not selected in this plugin's settings")
         }
-        val spec = JsVoiceProviders.specOf(providerId)
-            ?: throw IllegalStateException("Service provider plugin is not installed")
-        val input = runCatching { Json.parseToJsonElement(inputJson) }.getOrNull() ?: JsonNull
-        val policy = JsVoiceNetworkPolicy(providerId, spec.hosts)
-        val providerCatalog = JsonArray(
-            descriptors.filterNot { it.pluginId == providerId }.map { it.toJson() }
-        ).toString()
-        val validateUrl: (String) -> HttpUrl = { policy.checkUrl(it) }
-        return JsVoiceServices.withCurrentSource(sourceRevision) { JsVoiceServices.invoke(
-            script = JsVoiceProviders.readScript(spec),
-            locale = locale,
-            serviceId = serviceId,
-            version = version,
-            input = input,
-            settings = JsVoiceSettingsStore.values(providerId),
-            catalogJson = providerCatalog,
-            http = { options ->
-                JsAppHttp({ url ->
-                    check(sourceRevision == JsVoiceServices.sourceRevision) { "Service source changed" }
-                    validateUrl(url)
-                }, { field -> secretOf(providerId, field) }, http).request(options)
-            },
-        ) }
+        // Preserve the inexpensive availability failure before refreshing the shared catalog.
+        checkNotNull(JsVoiceProviders.specOf(providerId)) { "Service provider plugin is not installed" }
+        require(inputJson.utf8Size() <= 256 * 1024) { "Service input exceeds its limit" }
+        val input = try { Json.parseToJsonElement(inputJson) } catch (_: Exception) {
+            throw IllegalArgumentException("Service input must be a JSON object")
+        }
+        val descriptor = descriptors.first { it.pluginId == providerId && it.serviceId == serviceId && it.version == version }
+        return JsServiceHost(locale, http, secretOf, sourceRevision = sourceRevision).call(
+            descriptor, input, timeoutMs = JsVoiceServices.CALL_TIMEOUT_MS,
+        )
     }
 }

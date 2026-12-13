@@ -498,14 +498,14 @@ void testStrokeSessionBoundaries() {
     STROKE_CHECK(value.strokeSequence.empty() && !value.strokeAvailable && value.strokeEpoch > epoch);
 
     value = append(engine, compose(engine, 5)); epoch = value.strokeEpoch;
-    value = engine.action(5, value.revision, 8, 1, "_no_learning");
+    value = engine.action(5, value.revision, 18, 1, "");
     STROKE_CHECK(value.strokeSequence.empty() && value.strokeEpoch > epoch && sf.noLearning);
-    value = engine.action(5, value.revision, 8, 0, "_no_learning");
+    value = engine.action(5, value.revision, 18, 0, "");
     value = append(engine, compose(engine, 5)); epoch = value.strokeEpoch;
     value = engine.begin(6, "editor.five", false, true);
-    STROKE_CHECK(sf.created == 4 && sf.destroyed == 3 && !sf.noLearning);
+    STROKE_CHECK(sf.created == 5 && sf.destroyed == 4 && !sf.noLearning);
     STROKE_CHECK(value.strokeSequence.empty() && !value.strokeAvailable && value.strokeEpoch > epoch);
-    STROKE_CHECK(engine.sessionStats() == std::vector<int64_t>({4, 2, 1}));
+    STROKE_CHECK(engine.sessionStats() == std::vector<int64_t>({5, 3, 1}));
 
     value = append(engine, compose(engine, 6));
     value = engine.key(6, 0xff56, 0, false);
@@ -516,7 +516,7 @@ void testStrokeSessionBoundaries() {
         value.strokeEpoch > epoch);
     engine.start(directory.path(), directory.path());
     value = engine.begin(7, "editor.six", false, true);
-    STROKE_CHECK(sf.created == 5 && !value.strokeAvailable && value.strokeSequence.empty());
+    STROKE_CHECK(sf.created == 6 && !value.strokeAvailable && value.strokeSequence.empty());
     const auto restartedKeys = sf.keys;
     value = engine.key(7, 0xff56, 0, true);
     STROKE_CHECK(sf.keys == restartedKeys + 1 && !value.handled);

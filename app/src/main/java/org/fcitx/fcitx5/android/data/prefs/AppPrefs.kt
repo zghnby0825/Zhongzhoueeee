@@ -22,6 +22,8 @@ import org.fcitx.fcitx5.android.input.candidates.horizontal.HorizontalCandidateM
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardHeightPercentBase
 import org.fcitx.fcitx5.android.input.keyboard.SpaceKeyLabelMode
 import org.fcitx.fcitx5.android.input.keyboard.SpaceLongPressBehavior
+import org.fcitx.fcitx5.android.input.keyboard.StrokeGestureSensitivity
+import org.fcitx.fcitx5.android.input.keyboard.StrokeGestureSensitivityLevel
 import org.fcitx.fcitx5.android.input.keyboard.SwipeSymbolDirection
 import org.fcitx.fcitx5.android.input.editing.TextEditingStyle
 import org.fcitx.fcitx5.android.input.config.UserConfigFiles
@@ -244,9 +246,20 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
         val strokeGestureEnabled = switch(
             R.string.stroke_gesture_enabled,
             "stroke_gesture_enabled",
-            false,
-            R.string.stroke_gesture_enabled_summary
+            false
         )
+        val strokeGestureSensitivity = enumList(
+            R.string.stroke_gesture_sensitivity,
+            "stroke_gesture_sensitivity",
+            StrokeGestureSensitivity.DEFAULT_VALUE,
+            listOf(
+                StrokeGestureSensitivityLevel.LOW,
+                StrokeGestureSensitivityLevel.MEDIUM,
+                StrokeGestureSensitivityLevel.HIGH
+            )
+        ) {
+            strokeGestureEnabled.getValue()
+        }
         val longPressDelay = int(
             R.string.keyboard_long_press_delay,
             "keyboard_long_press_delay",
@@ -378,6 +391,13 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
             200,
             "%",
             10
+        )
+
+        val toolbarCandidateAnimation = switch(
+            R.string.toolbar_candidate_animation,
+            "toolbar_candidate_animation",
+            false,
+            summary = R.string.toolbar_candidate_animation_summary,
         )
 
         // ===== Split keyboard settings =====
@@ -647,6 +667,40 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
 
         val candidateHighlightRadius =
             int(R.string.candidate_highlight_radius, "candidate_highlight_radius", 2, 0, 48, "dp")
+
+        val candidateJellyEnabled = switch(
+            R.string.candidate_jelly_enabled,
+            "candidate_jelly_enabled",
+            false,
+            R.string.candidate_jelly_enabled_summary
+        )
+
+        val candidateJellyMoveEnabled = switch(
+            R.string.candidate_jelly_move_enabled,
+            "candidate_jelly_move_enabled",
+            false,
+            R.string.candidate_jelly_move_enabled_summary
+        )
+
+        val candidateJellyStrength = int(
+            R.string.candidate_jelly_strength,
+            "candidate_jelly_strength",
+            100,
+            10,
+            200,
+            "%",
+            10
+        ) { candidateJellyEnabled.getValue() || candidateJellyMoveEnabled.getValue() }
+
+        val candidateJellyDuration = int(
+            R.string.candidate_jelly_duration,
+            "candidate_jelly_duration",
+            420,
+            150,
+            900,
+            "ms",
+            30
+        ) { candidateJellyEnabled.getValue() || candidateJellyMoveEnabled.getValue() }
 
         val itemPaddingVertical: ManagedPreference.PInt
         val itemPaddingHorizontal: ManagedPreference.PInt

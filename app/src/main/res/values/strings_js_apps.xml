@@ -22,6 +22,7 @@
     <string name="js_app_revoke">撤销应用能力授权</string>
     <string name="js_app_revoke_summary">下次使用前重新询问编辑器访问和网络请求权限。</string>
     <string name="js_app_switch_tools">切换工具</string>
+    <string name="js_app_open_dropdown">打开下拉选项</string>
     <string name="js_app_switch_to">切换到%1$s</string>
     <string name="js_app_close_panel">关闭工具面板</string>
 </resources>

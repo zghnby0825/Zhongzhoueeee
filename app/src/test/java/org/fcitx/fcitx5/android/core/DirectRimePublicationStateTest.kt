@@ -1,6 +1,12 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 package org.fcitx.fcitx5.android.core
 
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import org.fcitx.directrime.Snapshot
 import org.junit.Assert.*
 import org.junit.Test
@@ -25,10 +31,11 @@ class DirectRimePublicationStateTest {
         revision: Long = 1,
         handled: Boolean = false,
         commit: String = "",
+        schemaName: String = "Fixture",
     ) = Snapshot(
         generation, revision, 2, handled, 0, commit, "ni", "fixture", false,
         0, true, 2, arrayOf("你"), arrayOf("注"), arrayOf("同标签"),
-        "Fixture", 0, "你", arrayOf("1"), tabsRevision = 8,
+        schemaName, 0, "你", arrayOf("1"), tabsRevision = 8,
     )
 
     private fun panel(value: Snapshot, hint: String = "", hintId: Long = 0) =
@@ -324,5 +331,98 @@ class DirectRimePublicationStateTest {
         assertSame(renamedEntry, state.inputMethodEntryCached)
         assertEquals(version, state.candidateVersion)
         assertEquals(3, menuInputs.size)
+    }
+
+    @Test fun concurrentBatchWritersSerializeFrameComputationAndReplacement() {
+        val firstEntered = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val activeWriters = AtomicInteger()
+        val maxActiveWriters = AtomicInteger()
+        val enteredSchemaNames = CopyOnWriteArrayList<String>()
+        val writerFailure = AtomicReference<Throwable>()
+        fun recordActive(count: Int) {
+            while (true) {
+                val current = maxActiveWriters.get()
+                if (count <= current || maxActiveWriters.compareAndSet(current, count)) return
+            }
+        }
+        val state = DirectRimePublicationState(
+            initialEntry,
+            buildStatusActions = { value ->
+                recordActive(activeWriters.incrementAndGet())
+                try {
+                    enteredSchemaNames.add(value.schemaName)
+                    if (value.schemaName == "first") {
+                        firstEntered.countDown()
+                        assertTrue("first writer was not released", releaseFirst.await(5, TimeUnit.SECONDS))
+                    }
+                } finally {
+                    activeWriters.decrementAndGet()
+                }
+                arrayOf(Action(1, false, false, false, "rime", "", value.schemaName, value.schemaName, null))
+            },
+            commitClock = { 8_000L + ++clockCalls },
+        )
+        fun writerFor(value: Snapshot) = thread(start = false) {
+            try {
+                build(state, value)
+            } catch (failure: Throwable) {
+                writerFailure.compareAndSet(null, failure)
+            }
+        }
+        val first = writerFor(snapshot(generation = 21, schemaName = "first"))
+        val second = writerFor(snapshot(generation = 22, schemaName = "second"))
+        try {
+            first.start()
+            assertTrue("first writer did not enter frame computation", firstEntered.await(5, TimeUnit.SECONDS))
+            second.start()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (second.isAlive && second.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+                Thread.yield()
+            }
+            assertEquals("second writer must wait for the first frame writer", Thread.State.BLOCKED, second.state)
+        } finally {
+            releaseFirst.countDown()
+            for (writer in listOf(first, second)) {
+                if (writer.state == Thread.State.NEW) continue
+                writer.join(5_000)
+                if (writer.isAlive) {
+                    writer.interrupt()
+                    writer.join(1_000)
+                }
+            }
+        }
+        assertFalse("first writer is still running", first.isAlive)
+        assertFalse("second writer is still running", second.isAlive)
+        writerFailure.get()?.let { throw it }
+        assertEquals(1, maxActiveWriters.get())
+        assertEquals(listOf("first", "second"), enteredSchemaNames.toList())
+    }
+
+    @Test fun publicationFrameKeepsACompleteBatchStableAcrossLaterPartialWrites() {
+        val state = state()
+        build(state, snapshot())
+        val frame = state.publicationFrame()
+        val client = frame.clientPreedit
+        val panel = frame.inputPanel
+        val ime = frame.inputMethodEntry
+        val actions = frame.statusAreaActions
+
+        state.clearStatusActions()
+
+        assertTrue(state.statusAreaActionsCached.isEmpty())
+        assertTrue(frame.statusAreaActions.isNotEmpty())
+        assertSame(client, frame.clientPreedit)
+        assertSame(panel, frame.inputPanel)
+        assertSame(ime, frame.inputMethodEntry)
+        assertSame(actions, frame.statusAreaActions)
+
+        state.showUnavailable("准备失败")
+
+        assertEquals("准备失败", state.inputPanelCached.auxUp.toString())
+        assertSame(client, frame.clientPreedit)
+        assertSame(panel, frame.inputPanel)
+        assertSame(ime, frame.inputMethodEntry)
+        assertSame(actions, frame.statusAreaActions)
     }
 }

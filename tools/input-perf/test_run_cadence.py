@@ -73,6 +73,7 @@ class RunCadenceTest(unittest.TestCase):
             '--serial', SERIAL, '--expected-avd-name', 'rime',
         ]
         self.actual_avd = 'rime'
+        self.avd_output = None
         self.actual_serial = SERIAL
         self.device_state = 'device'
         self.default_ime = COMPONENT
@@ -128,11 +129,14 @@ class RunCadenceTest(unittest.TestCase):
         elif parts == ['get-state']:
             stdout = self.device_state + '\n'
         elif parts == ['emu', 'avd', 'name']:
-            stdout = self.actual_avd + '\nOK\n'
+            stdout = self.avd_output if self.avd_output is not None else self.actual_avd + '\nOK\n'
         elif parts[:2] == ['logcat', '-d']:
             stdout = 'started: replay(org.fcitx.fcitx5.android.core.CandidateTapTest)\n'
+        elif parts == ['shell', 'ime', 'list', '-s']:
+            stdout = 'com.android.inputmethod.latin/.LatinIME\n' + COMPONENT + '\n'
         elif parts == ['shell', 'settings', 'get', 'secure', 'default_input_method']:
-            stdout = self.default_ime + '\n'
+            stock_selected = self.commands[-2][3:] == ['shell', 'ime', 'set', 'com.android.inputmethod.latin/.LatinIME']
+            stdout = ('com.android.inputmethod.latin/.LatinIME' if stock_selected else self.default_ime) + '\n'
         elif parts[:2] == ['shell', 'perfetto']:
             stdout = '1234\n'
         elif parts[:3] == ['shell', 'test', '-d']:
@@ -169,6 +173,40 @@ class RunCadenceTest(unittest.TestCase):
         self.popen_mock.assert_not_called()
         self.output_mock.assert_not_called()
         self.assertFalse(self.output.exists())
+
+    def test_keep_installed_uses_upgrade_and_retains_explicit_data_reset(self):
+        self.main(['--allow-destructive-reset', '--keep-installed'])
+        self.assertFalse(any(command[3] == 'uninstall' for command in self.commands))
+        installs = [command[3:] for command in self.commands if command[3] == 'install']
+        self.assertEqual(5, len(installs))
+        self.assertTrue(all(command[1] == '-r' for command in installs))
+        self.assertIn(['adb', '-s', SERIAL, 'shell', 'pm', 'clear', PACKAGE], self.commands)
+
+    def test_keep_installed_does_not_authorize_resets(self):
+        with self.assertRaises(SystemExit):
+            self.main(['--keep-installed'])
+        self.assert_no_subprocess()
+
+    def test_failed_trial_retains_available_raw_report(self):
+        self.fail_replay = True
+        with self.assertRaisesRegex(RuntimeError, 'before trial 1 failed'):
+            self.main(['--allow-destructive-reset', '--keep-installed'])
+        self.assertTrue((self.output / 'before-1.ime-failed.json').is_file())
+        self.assertIn(['adb', '-s', SERIAL, 'shell', 'run-as', PACKAGE, 'rm', '-f',
+                       'files/candidate-taps.json'], self.commands)
+
+    def test_failed_trial_records_missing_raw_without_masking_failure(self):
+        self.fail_replay = True
+        original = self.fake_run
+        def missing(command, **kwargs):
+            if command[3:] == ['shell', 'run-as', PACKAGE, 'cat', 'files/candidate-taps.json']:
+                self.commands.append(command)
+                return subprocess.CompletedProcess(command, 1, '', 'No such file')
+            return original(command, **kwargs)
+        self.run_mock.side_effect = missing
+        with self.assertRaisesRegex(RuntimeError, 'before trial 1 failed'):
+            self.main(['--allow-destructive-reset', '--keep-installed'])
+        self.assertIn('No such file', (self.output / 'before-1.ime-failed-unavailable.txt').read_text())
 
     def test_import_does_not_parse_arguments_or_touch_device(self):
         module = importlib.util.module_from_spec(SPEC)
@@ -212,6 +250,11 @@ class RunCadenceTest(unittest.TestCase):
         self.popen_mock.assert_not_called()
         self.assertFalse(self.output.exists())
 
+    def test_avd_console_blank_lines_are_ignored_before_device_writes(self):
+        self.avd_output = self.actual_avd + '\n\nOK\n\n'
+        self.main(['--allow-destructive-reset'])
+        self.assertTrue((self.output / 'comparison.json').is_file())
+
     def test_wrong_serial_or_offline_device_fails_before_any_device_write(self):
         self.actual_serial = 'emulator-5554'
         with self.assertRaisesRegex(RuntimeError, 'serial does not match'):
@@ -247,6 +290,23 @@ class RunCadenceTest(unittest.TestCase):
         self.assertEqual(SERIAL, manifest['serial'])
         self.assertEqual('rime', manifest['expected_avd_name'])
         self.assertIs(True, manifest['allow_destructive_reset'])
+
+    def test_fresh_host_trials_do_not_emit_package_data_clear_broadcasts(self):
+        self.main(['--allow-destructive-reset', '--trials', '3'])
+        parts = [command[3:] for command in self.commands]
+        clear = ['shell', 'pm', 'clear', 'io.github.sandyyur.inputbench']
+        self.assertEqual(1, parts.count(clear))
+        first_instrument = next(i for i, command in enumerate(parts)
+                                if command[:3] == ['shell', 'am', 'instrument'])
+        self.assertLess(parts.index(clear), first_instrument)
+        host_stop = ['shell', 'am', 'force-stop', 'io.github.sandyyur.inputbench']
+        self.assertEqual(6, parts.count(host_stop))
+        for index, command in enumerate(parts):
+            if command == host_stop:
+                self.assertEqual(['shell', 'ime', 'set', 'com.android.inputmethod.latin/.LatinIME'], parts[index - 2])
+                self.assertEqual(['shell', 'settings', 'get', 'secure', 'default_input_method'], parts[index - 1])
+        for call in self.popen_mock.call_args_list:
+            self.assertIn('--no-hidden-api-checks', call.args[0])
 
     def test_old_harness_protocol_cannot_start_device_writes(self):
         self.products['protocol'] = 'fixed_cadence_100ms_input_manager_async_cached_letters'

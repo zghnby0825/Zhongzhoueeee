@@ -1,0 +1,41 @@
+name: JVM checks
+description: Verify build conventions and app JVM tests, and preserve both JUnit reports.
+runs:
+  using: composite
+  steps:
+    - uses: android-actions/setup-android@v4
+      with:
+        packages: platform-tools
+    - uses: gradle/actions/setup-gradle@v6
+    - name: Test build logic, SDK integrity and incremental recovery
+      shell: bash
+      run: |
+        ./gradlew --no-daemon -p build-logic \
+          '-Dorg.gradle.jvmargs=-Xmx1536m -Dfile.encoding=UTF-8' \
+          -Pkotlin.compiler.execution.strategy=in-process --max-workers=2 :convention:test
+        python3 tools/check-junit-results.py build-logic/convention/build/test-results/test/
+    - name: Prepare pinned NDK before configuring the app
+      shell: bash
+      run: python3 tools/prepare-ci-ndk.py
+    - name: Run app JVM tests
+      shell: bash
+      run: |
+        set -o pipefail
+        ./gradlew :app:testFxDebugUnitTest 2>&1 | tee unit-test-output.log
+        python3 tools/check-junit-results.py
+    - name: Annotate app test failures
+      if: failure()
+      shell: bash
+      run: |
+        if [[ -f unit-test-output.log ]]; then
+          awk '/^e: |FAILED$|There were failing tests|> Task .*FAILED/ {print "::error::" substr($0,1,500); if (++n == 10) exit}' unit-test-output.log
+        fi
+    - name: Preserve JVM test reports
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: unit-test-reports
+        path: |
+          app/build/reports/tests/testFxDebugUnitTest/
+          app/build/test-results/testFxDebugUnitTest/
+          build-logic/convention/build/test-results/test/

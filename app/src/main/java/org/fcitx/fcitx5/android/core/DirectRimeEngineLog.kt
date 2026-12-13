@@ -2,6 +2,7 @@
 package org.fcitx.fcitx5.android.core
 
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+import org.fcitx.fcitx5.android.utils.LogSink
 
 /**
  * Native Rime log level handed to [org.fcitx.directrime.Native.start].
@@ -11,6 +12,8 @@ import org.fcitx.fcitx5.android.data.prefs.AppPrefs
  * the running process keeps the level that process already applied.
  */
 object DirectRimeEngineLog {
+    fun persist(level: Char, message: String) = LogSink.log(level, "rime.direct-android", message)
+
     /** INFO: librime's INFO, WARNING and ERROR records. */
     const val INFO = 0
 

@@ -8,6 +8,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
@@ -36,6 +37,7 @@ import androidx.core.graphics.Insets
 import androidx.core.view.updateLayoutParams
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.theme.Theme
+import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
 import org.fcitx.fcitx5.android.data.theme.ThemeSurfaceImage
 import org.fcitx.fcitx5.android.data.theme.ThemePrefs.AltLabelSide
@@ -84,6 +86,8 @@ abstract class KeyView(
      * 切换时比对它，不一致就重建视图，否则键面会继续显示基础键的图标。
      */
     open val themedIconSlot: String? get() = null
+    internal var hasExplicitIconSlot = false
+    internal open val displaysExplicitImage: Boolean get() = false
     open val themedLetterIconSlots: List<String>? get() = null
     open val canWidenIconSlot: Boolean get() = false
 
@@ -120,6 +124,14 @@ abstract class KeyView(
      * alpha 看起来不是 0，只有实际填进键底的那个颜色能回答「这枚键是否透明」。
      */
     private var waterRippleFillColor: Int? = null
+
+    /** 柔性反馈：按键绘制时的果冻形变，关闭时为 null。 */
+    private var jellyEffect: KeyJellyEffect? = null
+    internal val activeJellyEffect: KeyJellyEffect?
+        get() = jellyEffect?.takeIf { it.isDeformed }
+    private val useRippleForeground: Boolean
+        get() = rippled && jellyEffect == null
+
     internal var themeKeyAddress: String? = null
         set(value) {
             if (field == value) return
@@ -161,6 +173,15 @@ abstract class KeyView(
         bordered = prefs.keyBorder.getValue()
         borderStroke = prefs.keyBorderStroke.getValue()
         rippleMode = prefs.keyRippleMode.getValue()
+        if (prefs.keyJellyEnabled.getValue()) {
+            jellyEffect = KeyJellyEffect(
+                view = this,
+                amplitude = prefs.keyJellyScale.getValue() / 100f,
+                durationMs = prefs.keyJellyDuration.getValue().toLong(),
+                maxTiltDeg = prefs.keyJellyTilt.getValue().toFloat(),
+                bgSquash = prefs.keyJellyBgSquash.getValue() / 100f
+            )
+        }
         radius = dp(prefs.keyRadius.getValue().toFloat())
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val hMarginPref =
@@ -202,6 +223,7 @@ abstract class KeyView(
     var layoutMarginRight = 0f
 
     var onWaterRippleRequest: ((keyView: KeyView, localX: Float, localY: Float) -> Unit)? = null
+    var onKeyEffectRequest: ((KeyView) -> Unit)? = null
     private val waterRippleOcclusionChangedListeners = LinkedHashSet<() -> Unit>()
     internal var statisticsKeyLabel: String? = null
     internal var onStatisticsPress: ((KeyView) -> Unit)? = null
@@ -521,7 +543,7 @@ abstract class KeyView(
         setupPressHighlight(
             insetPillDrawable(
                 hMargin, vMargin,
-                if (rippled) Color.WHITE else theme.keyPressHighlightColor
+                if (useRippleForeground) Color.WHITE else theme.keyPressHighlightColor
             ),
             insetPillDrawable(hMargin, vMargin, theme.keyPressHighlightColor)
         )
@@ -539,7 +561,7 @@ abstract class KeyView(
             activatedHighlight != null -> activatedHighlight
             else -> highlightMaskDrawable(theme.keyPressHighlightColor)
         }
-        if (rippled) {
+        if (useRippleForeground) {
             background = null
             val activatedBackground = StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_activated), persistentHighlight)
@@ -731,28 +753,51 @@ abstract class KeyView(
         updateSurfaceRadii()
     }
 
+    private fun superDispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+    }
+
+    /**
+     * 果冻形变只作用于绘制，不改布局、不改触点坐标。
+     */
+    override fun dispatchDraw(canvas: Canvas) {
+        val jelly = jellyEffect
+        if (jelly?.isDeformed != true) superDispatchDraw(canvas)
+        else jelly.transform(canvas, ::superDispatchDraw)
+    }
+
+    private fun startJelly(x: Float, y: Float) {
+        val effect = jellyEffect ?: return
+        if (isEnabled && !AppPrefs.getInstance().advanced.disableAnimation.getValue()) effect.start(x, y)
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> if (isEnabled && !statisticsTouchActive) {
                 statisticsTouchActive = true
                 onStatisticsPress?.invoke(this)
+                onKeyEffectRequest?.invoke(this)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> statisticsTouchActive = false
         }
-        if (event.actionMasked == MotionEvent.ACTION_DOWN && rippleMode == KeyRippleMode.Spread) {
-            onWaterRippleRequest?.invoke(this, event.x, event.y)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (rippleMode == KeyRippleMode.Spread) onWaterRippleRequest?.invoke(this, event.x, event.y)
+            startJelly(event.x, event.y)
         }
         return super.onTouchEvent(event)
     }
 
     override fun onConfirmedOverlappingTap(x: Float, y: Float) {
+        if (isEnabled) onKeyEffectRequest?.invoke(this)
         onStatisticsPress?.invoke(this)
         if (rippleMode == KeyRippleMode.Spread) onWaterRippleRequest?.invoke(this, x, y)
+        startJelly(x, y)
         super.onConfirmedOverlappingTap(x, y)
     }
 
     override fun onDetachedFromWindow() {
         statisticsTouchActive = false
+        jellyEffect?.cancel()
         super.onDetachedFromWindow()
     }
 
@@ -774,7 +819,7 @@ abstract class KeyView(
                 setupPressHighlight(
                     insetRadiusDrawable(
                         hInset, vInset, bkgRadius,
-                        if (rippled) Color.WHITE else theme.keyPressHighlightColor
+                        if (useRippleForeground) Color.WHITE else theme.keyPressHighlightColor
                     ),
                     insetRadiusDrawable(hInset, vInset, bkgRadius, theme.keyPressHighlightColor)
                 )
@@ -1752,6 +1797,7 @@ class ImageAltTextKeyView(
      */
     private var lastGestureLayoutMode: AltTextLayoutMode? = null
     private var iconThemeTintWithTheme: Boolean? = null
+    override val displaysExplicitImage: Boolean get() = hasExplicitIconSlot && iconThemeTintWithTheme != null
 
     // Reused for measuring main-text height in resolveLayoutMode().
     // Configured lazily and re-used across calls to avoid per-swipe Skia paint allocation.
@@ -2382,6 +2428,7 @@ class ImageKeyView(
 ) :
     KeyView(ctx, theme, def, horizontalGapScale) {
     private var iconThemeTintWithTheme: Boolean? = null
+    override val displaysExplicitImage: Boolean get() = hasExplicitIconSlot && iconThemeTintWithTheme != null
     private val defaultSrc: Int = def.src
     private var asciiMode = false
     override val themedIconSlot: String? get() = iconSlot
@@ -2411,7 +2458,9 @@ class ImageKeyView(
     fun reapplyIconThemeOverride() {
         val slot = if (asciiMode) iconSlotAlt ?: iconSlot else iconSlot
         if (slot == null) return
-        val iconInfo = IconThemeManager.resolveIconDrawableInfo(slot)
+        val explicit = iconSlot?.takeIf { asciiMode && hasExplicitIconSlot && it != slot }
+        val iconInfo = explicit?.let { IconThemeManager.resolveIconDrawableInfo(it) }
+            ?: IconThemeManager.resolveIconDrawableInfo(slot)
         if (iconInfo == null) {
             iconThemeTintWithTheme = null
             // 主题没有该槽位时回落到内置图标。ASCII 态有自己的一枚，不能沿用中文态那枚，

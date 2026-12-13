@@ -6,6 +6,7 @@ package org.fcitx.fcitx5.android.input.popup
 
 import android.content.Context
 import android.graphics.Rect
+import android.graphics.Region
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -56,6 +57,21 @@ class PopupComponent :
 
     private val rootLocation = intArrayOf(0, 0)
     private val rootBounds: Rect = Rect()
+
+    /** Installed only while the floating keyboard needs popup touch regions. */
+    internal var onTouchableRegionChanged: (() -> Unit)? = null
+
+    internal fun collectTouchableBounds(out: Region, scratch: Rect) {
+        for (index in 0 until root.childCount) {
+            val child = root.getChildAt(index)
+            if (child.visibility != View.VISIBLE) continue
+            // Pooled previews move by translation, without another layout pass.
+            val left = root.left + child.left + child.translationX.toInt()
+            val top = root.top + child.top + child.translationY.toInt()
+            scratch.set(left, top, left + child.width, top + child.height)
+            out.op(scratch, Region.Op.UNION)
+        }
+    }
 
     companion object {
         private var lastModified = 0L
@@ -128,7 +144,11 @@ class PopupComponent :
         val height = (bounds.height() - 2 * verticalInset).coerceAtLeast(context.dp(28)) + previewTipHeight
         dismissJobs.remove(viewId)?.cancel()
         val popup = showingEntryUi.getOrPut(viewId) {
-            freeEntryUi.poll() ?: PopupEntryUi(context, theme, previewTipHeight, popupRadius)
+            freeEntryUi.poll() ?: PopupEntryUi(context, theme, previewTipHeight, popupRadius).also { entry ->
+                entry.root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                    onTouchableRegionChanged?.invoke()
+                }
+            }
         }.apply {
             lastShowTime = System.currentTimeMillis()
             setText(content)
@@ -138,6 +158,7 @@ class PopupComponent :
             bounds.left + (bounds.width() - width) / 2 - rootBounds.left,
             bounds.top + verticalInset - context.dp(4) - height - rootBounds.top,
         )
+        onTouchableRegionChanged?.invoke()
     }
 
     private fun updatePopup(viewId: Int, content: String) {
@@ -212,8 +233,12 @@ class PopupComponent :
                 leftMargin = ui.triggerBounds.left + ui.offsetX - rootBounds.left
                 topMargin = ui.triggerBounds.top + ui.offsetY - rootBounds.top
             })
+            ui.root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                onTouchableRegionChanged?.invoke()
+            }
         }
         showingContainerUi[viewId] = ui
+        onTouchableRegionChanged?.invoke()
     }
 
     private fun changeFocus(viewId: Int, x: Float, y: Float): Boolean {
@@ -248,6 +273,7 @@ class PopupComponent :
         showingContainerUi[viewId]?.also {
             showingContainerUi.remove(viewId)
             root.removeView(it.root)
+            onTouchableRegionChanged?.invoke()
         }
     }
 
@@ -257,6 +283,7 @@ class PopupComponent :
         // Keep the pooled entry attached so the next preview can reuse it.
         popup.root.visibility = View.INVISIBLE
         freeEntryUi.add(popup)
+        onTouchableRegionChanged?.invoke()
     }
 
     /**
@@ -273,6 +300,7 @@ class PopupComponent :
         }
         showingContainerUi.keys.filterTo(mutableListOf()) { it != exceptViewId }.forEach { viewId ->
             showingContainerUi.remove(viewId)?.let { root.removeView(it.root) }
+            onTouchableRegionChanged?.invoke()
         }
         showingEntryUi.keys.filterTo(mutableListOf()) { it != exceptViewId }.forEach { viewId ->
             showingEntryUi[viewId]?.let { dismissPopupEntry(viewId, it) }

@@ -13,6 +13,7 @@ class ThemeFamilyAdapter(
     private val horizontal: Boolean,
     private val onSelect: (ThemeFamily) -> Unit,
     private val onMore: (ThemeFamily, View) -> Unit,
+    private val showMore: Boolean = true,
 ) : RecyclerView.Adapter<ThemeFamilyAdapter.ViewHolder>() {
 
     class ViewHolder(val ui: ThemeFamilyCardUi) : RecyclerView.ViewHolder(ui.root)
@@ -75,6 +76,7 @@ class ThemeFamilyAdapter(
             family = family,
             selected = if (selection == null) family.id == activeFamilyId else family.id in selection,
             deletionMode = selection != null,
+            showMore = showMore,
             onClick = { onSelect(family) },
             onMoreClick = { anchor -> onMore(family, anchor) },
         )

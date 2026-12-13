@@ -440,7 +440,7 @@ internal object WanxiangSettingsFixture {
 internal class WanxiangSettingsDaemonDelegate : FcitxDaemonTestDelegate {
     override fun connect(name: String): FcitxConnection = object : FcitxConnection {
         override val lifecycleScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        override fun <T> runImmediately(block: suspend FcitxAPI.() -> T): T = runBlocking { block(WanxiangSettingsFixture.api) }
+        override fun <T> runImmediately(block: org.fcitx.fcitx5.android.core.FcitxImmediateState.() -> T): T = runBlocking { block(WanxiangSettingsFixture.api) }
         override suspend fun <T> runOnReady(block: suspend FcitxAPI.() -> T): T = block(WanxiangSettingsFixture.api)
         override fun runIfReady(block: suspend FcitxAPI.() -> Unit) { lifecycleScope.launch { block(WanxiangSettingsFixture.api) } }
     }

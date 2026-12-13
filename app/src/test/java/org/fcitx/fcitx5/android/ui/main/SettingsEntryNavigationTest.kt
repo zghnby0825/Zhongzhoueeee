@@ -2,7 +2,12 @@
 package org.fcitx.fcitx5.android.ui.main
 
 import android.content.Intent
+import android.content.SharedPreferences
+import android.os.Build
 import android.os.Looper
+import android.os.UserManager
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.view.menu.MenuItemImpl
 import androidx.navigation.fragment.NavHostFragment
 import androidx.navigation.fragment.findNavController
@@ -10,6 +15,8 @@ import androidx.preference.ListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.PreferenceGroup
+import androidx.preference.PreferenceManager
+import androidx.preference.SwitchPreferenceCompat
 import com.google.android.material.appbar.MaterialToolbar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +29,10 @@ import org.fcitx.fcitx5.android.core.RawConfig
 import org.fcitx.fcitx5.android.daemon.FcitxConnection
 import org.fcitx.fcitx5.android.testing.FcitxDaemonTestDelegate
 import org.fcitx.fcitx5.android.testing.FcitxDaemonTestShadow
+import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+import org.fcitx.fcitx5.android.input.keyboard.StrokeGestureSensitivityLevel
+import org.fcitx.fcitx5.android.ui.main.modified.MyListPreferenceDialogFragment
+import org.fcitx.fcitx5.android.ui.main.settings.behavior.KeyboardGroupFragment
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.AdvancedSettingsFragment
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.DataBackupFragment
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.RimeSchemeUpdatesFragment
@@ -44,14 +55,44 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 import java.lang.reflect.Proxy
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [23, 35], application = FcitxApplication::class,
     shadows = [EditorApplicationShadow::class, FcitxDaemonTestShadow::class])
 class SettingsEntryNavigationTest {
-    @Before fun prepareDaemon() { FcitxDaemonTestShadow.install(SettingsNavigationDaemonDelegate()) }
-    @After fun resetDaemon() { FcitxDaemonTestShadow.reset() }
+    private var originalAppPrefs: AppPrefs? = null
+    private lateinit var navigationStorage: SharedPreferences
+
+    @Before fun prepareDaemon() {
+        val application = RuntimeEnvironment.getApplication()
+        originalAppPrefs = AppPrefs.getInstance()
+        // The editor shadow binds AppPrefs to editor-test, but real preference widgets use the
+        // default file. Rebind only this test to the same storage used by PreferenceManager.
+        val storageContext = if (Build.VERSION.SDK_INT >= 24 &&
+            !application.getSystemService(UserManager::class.java).isUserUnlocked) {
+            application.createDeviceProtectedStorageContext()
+        } else application
+        navigationStorage = PreferenceManager.getDefaultSharedPreferences(storageContext)
+        ReflectionHelpers.setStaticField(AppPrefs::class.java, "instance", null)
+        AppPrefs.init(navigationStorage)
+        FcitxDaemonTestShadow.install(SettingsNavigationDaemonDelegate())
+    }
+
+    @After fun resetDaemon() {
+        try {
+            if (::navigationStorage.isInitialized) {
+                val current = AppPrefs.getInstance()
+                val listener = ReflectionHelpers.getField<SharedPreferences.OnSharedPreferenceChangeListener>(
+                    current, "onSharedPreferenceChangeListener")
+                navigationStorage.unregisterOnSharedPreferenceChangeListener(listener)
+            }
+        } finally {
+            originalAppPrefs?.let { ReflectionHelpers.setStaticField(AppPrefs::class.java, "instance", it) }
+            FcitxDaemonTestShadow.reset()
+        }
+    }
 
     private fun page(block: (MainActivity, () -> PreferenceFragmentCompat) -> Unit) {
         // STARTED is enough to navigate; About's foreground release check is outside this test.
@@ -72,6 +113,151 @@ class SettingsEntryNavigationTest {
         ?: entries().filterIsInstance<PreferenceGroup>().firstNotNullOfOrNull { group ->
             runCatching { group.find(title) }.getOrNull()
         } ?: error("Missing preference: $title")
+
+    @Test fun freshBehaviorPageDefaultsToMediumAndDoesNotExposeDistances() = page { activity, current ->
+        val preferences = AppPrefs.getInstance().keyboard
+        val key = preferences.strokeGestureSensitivity.key
+        val storage = preferences.strokeGestureSensitivity.sharedPreferences
+        val previous = storage.all[key]
+        try {
+            assertTrue(storage.edit().remove(key).commit())
+            assertEquals(StrokeGestureSensitivityLevel.MEDIUM, preferences.strokeGestureSensitivity.getValue())
+            val host = activity.supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as NavHostFragment
+            host.navController.navigate(SettingsRoute.KeyboardGroup(KeyboardGroupFragment.GROUP_BEHAVIOR))
+            val sensitivity = requireNotNull((current() as KeyboardGroupFragment)
+                .findPreference<ListPreference>(key))
+            assertEquals("MEDIUM", sensitivity.value)
+            assertEquals(listOf("低", "中", "高"), sensitivity.entries.toList())
+            assertEquals("中", sensitivity.summary.toString())
+            assertFalse(sensitivity.summary.toString().contains("dp"))
+            assertFalse(sensitivity.summary.toString().any(Char::isDigit))
+            assertNull(sensitivity.dialogMessage)
+        } finally {
+            val editor = storage.edit()
+            when (previous) {
+                null -> editor.remove(key)
+                is String -> editor.putString(key, previous)
+                else -> error("Unexpected sensitivity fixture type: ${previous.javaClass.simpleName}")
+            }
+            assertTrue(editor.commit())
+        }
+    }
+
+    @Test fun behaviorPagePlacesSensitivityDirectlyBelowTheStrokeSwitchWithThreeChoices() = page { activity, current ->
+        val preferences = AppPrefs.getInstance().keyboard
+        val oldEnabled = preferences.strokeGestureEnabled.getValue()
+        val oldSensitivity = preferences.strokeGestureSensitivity.getValue()
+        try {
+            preferences.strokeGestureEnabled.setValue(true)
+            preferences.strokeGestureSensitivity.setValue(StrokeGestureSensitivityLevel.HIGH)
+            val host = activity.supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as NavHostFragment
+            host.navController.navigate(SettingsRoute.KeyboardGroup(KeyboardGroupFragment.GROUP_BEHAVIOR))
+            val behavior = current() as KeyboardGroupFragment
+            val entries = behavior.preferenceScreen.entries()
+            val switchIndex = entries.indexOfFirst { it.key == preferences.strokeGestureEnabled.key }
+            assertTrue(switchIndex >= 0)
+            val sensitivity = entries[switchIndex + 1] as ListPreference
+            assertEquals(preferences.strokeGestureSensitivity.key, sensitivity.key)
+            assertSame(preferences.strokeGestureSensitivity.sharedPreferences, sensitivity.sharedPreferences)
+            assertEquals(listOf("低", "中", "高"), sensitivity.entries.toList())
+            assertEquals(listOf("LOW", "MEDIUM", "HIGH"), sensitivity.entryValues.toList())
+            assertEquals(StrokeGestureSensitivityLevel.HIGH, preferences.strokeGestureSensitivity.getValue())
+            assertEquals("HIGH", requireNotNull(sensitivity.sharedPreferences)
+                .getString(preferences.strokeGestureSensitivity.key, null))
+            assertTrue(sensitivity.isEnabled)
+            val strokeSwitch = entries[switchIndex] as SwitchPreferenceCompat
+            assertNull(strokeSwitch.summary)
+            assertNull(sensitivity.dialogMessage)
+            assertEquals("高", sensitivity.summary.toString())
+        } finally {
+            preferences.strokeGestureEnabled.setValue(oldEnabled)
+            preferences.strokeGestureSensitivity.setValue(oldSensitivity)
+        }
+    }
+
+    @Test fun sensitivityListDialogWritesThroughAndReopenedPageKeepsValueAfterToggling() = page { activity, current ->
+        val preferences = AppPrefs.getInstance().keyboard
+        val oldEnabled = preferences.strokeGestureEnabled.getValue()
+        val oldSensitivity = preferences.strokeGestureSensitivity.getValue()
+        val host = activity.supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as NavHostFragment
+        fun openBehavior(): KeyboardGroupFragment {
+            host.navController.navigate(SettingsRoute.KeyboardGroup(KeyboardGroupFragment.GROUP_BEHAVIOR))
+            return current() as KeyboardGroupFragment
+        }
+        try {
+            preferences.strokeGestureEnabled.setValue(true)
+            preferences.strokeGestureSensitivity.setValue(StrokeGestureSensitivityLevel.MEDIUM)
+            val behavior = openBehavior()
+            val sensitivity = requireNotNull(behavior.findPreference<ListPreference>(preferences.strokeGestureSensitivity.key))
+            assertSame(preferences.strokeGestureSensitivity.sharedPreferences, sensitivity.sharedPreferences)
+            val dialogManager = behavior.parentFragmentManager
+            val dialogTag = behavior.javaClass.name
+            assertNull("A previous preference dialog must not block this click",
+                dialogManager.findFragmentByTag(dialogTag))
+            sensitivity.performClick()
+            // MyPreferenceFragment uses the page's class name and commits show() asynchronously.
+            // Finish this page's transaction; a global latest dialog may be null or unrelated.
+            dialogManager.executePendingTransactions()
+            shadowOf(Looper.getMainLooper()).idle()
+            val dialogFragment = requireNotNull(dialogManager.findFragmentByTag(dialogTag)
+                as? MyListPreferenceDialogFragment) { "Sensitivity list dialog was not created" }
+            try {
+                assertSame("The dialog must belong to the clicked sensitivity preference",
+                    sensitivity, dialogFragment.preference)
+                val dialog = requireNotNull(dialogFragment.dialog as? AlertDialog) {
+                    "Sensitivity list dialog must create an AppCompat AlertDialog"
+                }
+                assertTrue("Sensitivity list dialog must be showing", dialog.isShowing)
+                assertNull(sensitivity.dialogMessage)
+                val messageView = dialog.findViewById<TextView>(android.R.id.message)
+                assertTrue("Sensitivity choices must not show an explanation", messageView?.text.isNullOrEmpty())
+                assertEquals(1, dialog.listView.checkedItemPosition)
+                assertTrue("Selecting low sensitivity must be handled",
+                    dialog.listView.performItemClick(null, 0, 0L))
+                shadowOf(Looper.getMainLooper()).idle()
+                dialogManager.executePendingTransactions()
+                assertFalse("Selecting a choice must close the sensitivity dialog", dialog.isShowing)
+                assertNull("The selected dialog must be removed", dialogManager.findFragmentByTag(dialogTag))
+                assertEquals(StrokeGestureSensitivityLevel.LOW, preferences.strokeGestureSensitivity.getValue())
+                assertEquals("LOW", requireNotNull(sensitivity.sharedPreferences)
+                    .getString(preferences.strokeGestureSensitivity.key, null))
+                assertEquals("LOW", sensitivity.value)
+                assertEquals("低", sensitivity.summary.toString())
+            } finally {
+                dialogFragment.dismiss()
+                dialogManager.executePendingTransactions()
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+
+            val switch = requireNotNull(behavior.findPreference<SwitchPreferenceCompat>(preferences.strokeGestureEnabled.key))
+            switch.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(preferences.strokeGestureEnabled.getValue())
+            assertFalse(sensitivity.isEnabled)
+            assertEquals(StrokeGestureSensitivityLevel.LOW, preferences.strokeGestureSensitivity.getValue())
+            switch.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(preferences.strokeGestureEnabled.getValue())
+            assertTrue(sensitivity.isEnabled)
+            assertEquals(StrokeGestureSensitivityLevel.LOW, preferences.strokeGestureSensitivity.getValue())
+
+            assertTrue(host.navController.popBackStack())
+            current()
+            val reopened = requireNotNull(openBehavior()
+                .findPreference<ListPreference>(preferences.strokeGestureSensitivity.key))
+            assertNotSame(sensitivity, reopened)
+            assertSame(preferences.strokeGestureSensitivity.sharedPreferences, reopened.sharedPreferences)
+            assertEquals(StrokeGestureSensitivityLevel.LOW, preferences.strokeGestureSensitivity.getValue())
+            assertEquals("LOW", requireNotNull(reopened.sharedPreferences)
+                .getString(preferences.strokeGestureSensitivity.key, null))
+            assertEquals("LOW", reopened.value)
+            assertEquals("低", reopened.summary.toString())
+            assertTrue(reopened.isEnabled)
+        } finally {
+            preferences.strokeGestureEnabled.setValue(oldEnabled)
+            preferences.strokeGestureSensitivity.setValue(oldSensitivity)
+        }
+    }
 
     @Test fun homeHasOnlyTheKeyboardTestActionAndAboutIsTheLastMoreEntry() = page { activity, current ->
         val home = current() as MainFragment
@@ -273,7 +459,7 @@ class SettingsEntryNavigationTest {
 /** Navigation and entry placement do not require starting a native input engine. */
 private class SettingsNavigationDaemonDelegate(private val api: FcitxAPI? = null) : FcitxDaemonTestDelegate {
     override fun connect(name: String): FcitxConnection = object : FcitxConnection {
-        override fun <T> runImmediately(block: suspend FcitxAPI.() -> T): T = error("Unexpected engine read")
+        override fun <T> runImmediately(block: org.fcitx.fcitx5.android.core.FcitxImmediateState.() -> T): T = error("Unexpected engine read")
         override suspend fun <T> runOnReady(block: suspend FcitxAPI.() -> T): T = api?.let { block(it) } ?: awaitCancellation()
         override fun runIfReady(block: suspend FcitxAPI.() -> Unit) {}
         override val lifecycleScope = CoroutineScope(Dispatchers.Unconfined)

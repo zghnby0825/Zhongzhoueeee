@@ -5,9 +5,13 @@
 
 package org.fcitx.fcitx5.android.input
 
+import org.fcitx.fcitx5.android.utils.P4ViewTiming
+
 import android.annotation.SuppressLint
+import android.graphics.Canvas
 import android.graphics.Rect
 import android.os.Build
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver.OnGlobalLayoutListener
@@ -24,6 +28,7 @@ import org.fcitx.fcitx5.android.daemon.launchOnReady
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.input.candidates.applyFloatingCandidateWindowStyle
+import org.fcitx.fcitx5.android.input.candidates.floating.CandidateJellyEffect
 import org.fcitx.fcitx5.android.input.candidates.floating.CursorFollowingPosition
 import org.fcitx.fcitx5.android.input.candidates.floating.FloatingCandidatesMode
 import org.fcitx.fcitx5.android.input.candidates.floating.FloatingCandidatesOrientation
@@ -63,6 +68,18 @@ class CandidatesView(
     private val itemPaddingHorizontal by candidatesPrefs.itemPaddingHorizontal
     private val floatingMode by candidatesPrefs.mode
     private val highlightRadius by candidatesPrefs.candidateHighlightRadius
+
+    private val disableAnimation by AppPrefs.getInstance().advanced.disableAnimation
+    private val candidateJellyEnabled by candidatesPrefs.candidateJellyEnabled
+    private val candidateJellyMoveEnabled by candidatesPrefs.candidateJellyMoveEnabled
+    private val candidateJellyStrength by candidatesPrefs.candidateJellyStrength
+    private val candidateJellyDuration by candidatesPrefs.candidateJellyDuration
+
+    private val jellyEffect: CandidateJellyEffect? =
+        if (candidateJellyEnabled || candidateJellyMoveEnabled) {
+            CandidateJellyEffect(this, candidateJellyStrength, candidateJellyDuration.toLong())
+        } else null
+    private var hasCandidatePlacement = false
 
     private val floatingPosition: FloatingCandidatesPosition?
         get() = candidatesPrefs.windowPosition(floatingMode, isVirtualKeyboardVisible)
@@ -185,6 +202,19 @@ class CandidatesView(
         }
     }
 
+    override fun draw(canvas: Canvas) {
+        P4ViewTiming.spanLazy("view.candidates.draw", { "CandidatesView" }, { P4ViewTiming.viewId(this) }) {
+            val effect = jellyEffect
+            if (effect?.isDeformed != true) super.draw(canvas)
+            else effect.transform(canvas) { super.draw(it) }
+        }
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val effect = jellyEffect ?: return super.dispatchTouchEvent(event)
+        return effect.dispatchTouchEvent(event) { super.dispatchTouchEvent(it) }
+    }
+
     private fun evaluateVisibility(): Boolean {
         // Includes display-only stroke feedback, even with no matching candidates
         // or when the original preedit is shown in the client editor instead.
@@ -204,6 +234,12 @@ class CandidatesView(
             visibility = INVISIBLE
         }
         if (wasVisible != (visibility == VISIBLE)) {
+            if (visibility != VISIBLE) {
+                hasCandidatePlacement = false
+                jellyEffect?.cancel()
+            } else if (candidateJellyEnabled && !disableAnimation) {
+                jellyEffect?.start()
+            }
             onPositionChanged?.invoke()
         }
     }
@@ -228,10 +264,18 @@ class CandidatesView(
     private val cursorViewportClip = Rect()
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        super.onMeasure(
-            limitMeasureSpec(widthMeasureSpec, cursorViewportWidth),
-            limitMeasureSpec(heightMeasureSpec, cursorViewportHeight)
-        )
+        P4ViewTiming.spanLazy("view.candidates.on_measure", { javaClass.simpleName }, { P4ViewTiming.viewId(this) }) {
+            super.onMeasure(
+                limitMeasureSpec(widthMeasureSpec, cursorViewportWidth),
+                limitMeasureSpec(heightMeasureSpec, cursorViewportHeight)
+            )
+        }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        P4ViewTiming.spanLazy("view.candidates.on_layout", { "CandidatesView" }, { P4ViewTiming.viewId(this) }) {
+            super.onLayout(changed, left, top, right, bottom)
+        }
     }
 
     private fun limitMeasureSpec(spec: Int, limit: Int): Int {
@@ -292,8 +336,7 @@ class CandidatesView(
             translationY = 0f
             return
         }
-        translationX = tX
-        translationY = tY
+        updateCandidateTranslation(tX, tY)
         // update touchEventReceiverWindow's position after CandidatesView's
         touchEventReceiverWindow.showAt(tX.roundToInt(), tY.roundToInt(), w, h)
         shouldUpdatePosition = false
@@ -330,8 +373,7 @@ class CandidatesView(
         )
         val x = placement.x.roundToInt()
         val y = placement.y.roundToInt()
-        translationX = (x - left).toFloat()
-        translationY = (y - this.top).toFloat()
+        updateCandidateTranslation((x - left).toFloat(), (y - this.top).toFloat())
         // Clamp drawing and touch together while the constrained layout is pending.
         if (placement.width < selfWidth || placement.height < selfHeight) {
             cursorViewportClip.set(0, 0, placement.width, placement.height)
@@ -344,6 +386,17 @@ class CandidatesView(
         } else {
             touchEventReceiverWindow.dismiss()
         }
+    }
+
+    private fun updateCandidateTranslation(x: Float, y: Float) {
+        val dx = x - translationX
+        val dy = y - translationY
+        translationX = x
+        translationY = y
+        if (hasCandidatePlacement && candidateJellyMoveEnabled && !disableAnimation) {
+            jellyEffect?.startMove(dx, dy)
+        }
+        hasCandidatePlacement = width > 0 && height > 0
     }
 
     private fun calculatePositionByCursorAnchor(
@@ -725,6 +778,8 @@ class CandidatesView(
         viewTreeObserver.removeOnPreDrawListener(preDrawListener)
         viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
         touchEventReceiverWindow.dismiss()
+        hasCandidatePlacement = false
+        jellyEffect?.cancel()
         super.onDetachedFromWindow()
     }
 }

@@ -17,6 +17,26 @@ class InputEngineApiTest {
         InputEngine::class.java.classLoader, arrayOf(InputEngine::class.java)
     ) { _, method, args -> handler(method, args ?: emptyArray()) } as InputEngine
 
+    private fun snapshotSource(
+        frame: () -> FrontendPublicationFrame,
+        handler: (Method, Array<out Any?>) -> Any?,
+    ): InputEngine = Proxy.newProxyInstance(
+        InputEngine::class.java.classLoader,
+        arrayOf(InputEngine::class.java, FrontendPublicationSnapshotSource::class.java),
+    ) { _, method, args ->
+        if (method.name == "frontendPublicationFrame") frame() else handler(method, args ?: emptyArray())
+    } as InputEngine
+
+    private fun publicationFrame(marker: String): FrontendPublicationFrame {
+        val text = FormattedText(arrayOf(marker), intArrayOf(0), marker.length)
+        return FrontendPublicationFrame(
+            InputMethodEntry(marker),
+            arrayOf(Action(1, false, false, false, marker, "", marker, marker, null)),
+            text,
+            FcitxEvent.InputPanelEvent.Data(text, FormattedText.Empty, FormattedText.Empty, emptyArray()),
+        )
+    }
+
     @Test fun presentationAcknowledgementReachesTheEngineWithItsOriginalFrameTime() = runBlocking {
         val calls = mutableListOf<Pair<Long, Long>>()
         val api = InputEngineApi(engine { method, args ->
@@ -56,5 +76,47 @@ class InputEngineApiTest {
         continuation.resume(Unit)
         task.join()
         assertTrue(completed)
+    }
+
+    @Test fun immediateSnapshotCapturesOnePublicationFrameForDisplayCaches() {
+        var currentFrame = publicationFrame("first")
+        val firstFrame = currentFrame
+        var frameReads = 0
+        val api = InputEngineApi(snapshotSource({
+            frameReads++
+            currentFrame
+        }) { method, _ ->
+            when (method.name) {
+                "getInputSession" -> 42L
+                "getAcceptsInput" -> true
+                "isReady", "getIsReady" -> true
+                else -> error(method.name)
+            }
+        })
+
+        val immediate = api.immediateSnapshot()
+        assertEquals(1, frameReads)
+        currentFrame = publicationFrame("replacement")
+
+        repeat(3) {
+            assertSame(firstFrame.inputMethodEntry, immediate.inputMethodEntryCached)
+            assertSame(firstFrame.statusAreaActions, immediate.statusAreaActionsCached)
+            assertSame(firstFrame.clientPreedit, immediate.clientPreeditCached)
+            assertSame(firstFrame.inputPanel, immediate.inputPanelCached)
+        }
+        assertEquals(42L, immediate.inputSession)
+        assertTrue(immediate.acceptsInput)
+        assertTrue(immediate.isReady)
+        assertEquals(1, frameReads)
+    }
+
+    @Test fun immediateSnapshotWithoutPublicationSourceKeepsTheOrdinaryApi() {
+        val api = InputEngineApi(engine { method, _ ->
+            when (method.name) {
+                "getInputSession" -> 42L
+                else -> error(method.name)
+            }
+        })
+        assertSame(api, api.immediateSnapshot())
     }
 }

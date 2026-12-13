@@ -7,30 +7,26 @@ package org.fcitx.fcitx5.android.core
 import kotlinx.coroutines.flow.SharedFlow
 
 /**
- * API of fcitx that hides lifecycle stuffs from [Fcitx]
+ * Snapshot state that is safe to read without dispatching to the fcitx owner thread.
  *
- * Functions can be safely used in any coroutine,
- * as the underlying operation is always dispatched in fcitx thread.
+ * Implementations publish these values through thread-safe state. When backed by a frontend
+ * publication frame, the four display caches below are captured from one frame by one immediate
+ * read; event flow, input session/candidate contexts, input admission, and readiness deliberately
+ * remain live lifecycle state rather than frozen frame data. This interface deliberately excludes
+ * owner operations so an immediate read cannot hide a session or input mutation behind a
+ * supposedly non-blocking call.
  */
-interface FcitxAPI {
-
-    enum class AddonDep {
-        Required,
-        Optional
-    }
+interface FcitxImmediateState {
 
     /**
      * Subscribe this flow to receive event sent from fcitx
      */
     val eventFlow: SharedFlow<FcitxEvent<*>>
 
-    /** Synchronous invalidation prevents queued results reaching a different editor. */
-    fun invalidateInputSession(): Long = 0
     val inputSession: Long get() = 0
     val candidateActionContext: CandidateActionContext get() = CandidateActionContext(inputSession, 0)
     val candidateTabActionContext: CandidateTabActionContext get() = CandidateTabActionContext(inputSession, 0)
     val acceptsInput: Boolean get() = true
-    suspend fun startInputSession(generation: Long, program: String) {}
 
     val isReady: Boolean
 
@@ -41,6 +37,33 @@ interface FcitxAPI {
     val clientPreeditCached: FormattedText
 
     val inputPanelCached: FcitxEvent.InputPanelEvent.Data
+}
+
+/**
+ * API of fcitx that hides lifecycle stuffs from [Fcitx]
+ *
+ * Owner operations can be used from any coroutine because implementations dispatch them to the
+ * fcitx owner or maintenance context as required. Members inherited from [FcitxImmediateState]
+ * are already published state and do not dispatch.
+ */
+interface FcitxAPI : FcitxImmediateState {
+
+    enum class AddonDep {
+        Required,
+        Optional
+    }
+
+    /**
+     * Queue an ordered event after earlier owner work. A positive ID is acknowledged only when
+     * the consumer handles its [FcitxEvent.InputBarrierEvent]; returning it does not imply delivery.
+     * IDs increase throughout one backend instance, including stop/start. Zero means unsupported.
+     * Cancellation or a stopped backend rejects admission. Never wait for the consumer on the owner.
+     */
+    suspend fun enqueueInputEventBarrier(): Long = 0
+
+    /** Synchronous invalidation prevents queued results reaching a different editor. */
+    fun invalidateInputSession(): Long = 0
+    suspend fun startInputSession(generation: Long, program: String) {}
 
     /** A visible preedit frame has presented this transient hint; stale IDs are ignored. */
     suspend fun statusHintPresented(hintId: Long, frameUptimeMillis: Long) {}

@@ -1555,7 +1555,7 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
 
         // 获取 IMEs 用于 spinner 显示
         allImesFromJson = runCatching {
-            fcitxConnection.runImmediately { enabledIme() }
+            fcitxConnection.runImmediately { arrayOf(inputMethodEntryCached) }
         }.getOrDefault(emptyArray())
 
         // 使用 dataManager 加载数据（IO 线程）
@@ -1756,23 +1756,6 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
             return
         }
 
-        // Save current IME state before activating target IME for fetching submode labels
-        val previousIme = runCatching {
-            fcitxConnection.runImmediately { inputMethodEntryCached }
-        }.getOrNull()
-
-        // Force activate the target IME before fetching submode labels
-        // This ensures Fcitx status area menu has the correct scheme list for Rime
-        val targetImeUniqueName = allImesFromJson.firstOrNull {
-            it.uniqueName == layoutName || it.displayName == layoutName
-        }?.uniqueName
-        if (targetImeUniqueName != null) {
-            fcitxConnection.runImmediately {
-                runCatching { activateIme(targetImeUniqueName) }.onFailure { e ->
-                    android.util.Log.w("TextKeyboardLayoutEditor", "Failed to activate IME: $targetImeUniqueName", e)
-                }
-            }
-        }
 
         val subModeState = subModeManager.resolveSubModeState(layoutName, layoutLabels)
         val currentIme = subModeState.currentIme
@@ -1821,19 +1804,7 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
 
         // Update button behavior for submode
         updateLayoutButtonBehavior()
-        // Restore previous IME state to avoid affecting external real input method
-        // Only restore if we activated a different IME and the previous IME is still available
-        if (targetImeUniqueName != null && previousIme != null && previousIme.uniqueName != targetImeUniqueName) {
-            runCatching {
-                fcitxConnection.runImmediately {
-                    runCatching { activateIme(previousIme.uniqueName) }.onFailure { e ->
-                        android.util.Log.w("TextKeyboardLayoutEditor", "Failed to restore previous IME: ${previousIme.uniqueName}", e)
-                    }
-                }
-            }.onFailure { e ->
-                android.util.Log.w("TextKeyboardLayoutEditor", "Failed to restore previous IME state", e)
-            }
-        }
+
     }
 
     private fun hideSubModeSpinner() {
@@ -3345,12 +3316,6 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
                     getString(R.string.text_keyboard_layout_candidate_filter_stroke)))
             setSelection(filterModes.indexOf(currentFilterMode))
         }
-        val strokeCountHint = TextView(this).apply {
-            text = getString(R.string.text_keyboard_layout_candidate_filter_stroke_count)
-            setTextColor(settingsColor(android.R.attr.textColorSecondary))
-            setPadding(0, dp(4), 0, 0)
-        }
-
         val sizeLabel = TextView(this).apply {
             text = getString(R.string.text_keyboard_layout_aux_bar_size_percent)
             setTypeface(null, android.graphics.Typeface.BOLD)
@@ -3420,7 +3385,6 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
                 it.visibility = if (pinyin && vertical) View.VISIBLE else View.GONE
                 it.isEnabled = pinyin && vertical
             }
-            strokeCountHint.visibility = if (pinyin) View.GONE else View.VISIBLE
             // pinLastKey keeps its existing vertical-only product semantics in both modes.
             pinLastKeySwitch.isEnabled = vertical
             pinLastKeySwitch.alpha = a
@@ -3449,7 +3413,6 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
         container.addView(positionSpinner)
         container.addView(filterModeLabel)
         container.addView(filterModeSpinner)
-        container.addView(strokeCountHint)
         container.addView(sizeLabel)
         container.addView(sizeSeek)
         container.addView(sizeValue)
@@ -3730,7 +3693,7 @@ class TextKeyboardLayoutEditorActivity : SettingsUiActivity() {
         val normalized = UserConfigFiles.normalizeTextKeyboardLayoutProfile(profile) ?: return null
         if (activate) {
             AppPrefs.getInstance().keyboard.textKeyboardLayoutProfile.setValue(normalized)
-            ConfigProviders.provider = ConfigProviders.provider
+            ConfigProviders.refreshConfigTargets()
         }
         currentLayoutProfile = normalized
         layoutFile = UserConfigFiles.textKeyboardLayoutJson(normalized)

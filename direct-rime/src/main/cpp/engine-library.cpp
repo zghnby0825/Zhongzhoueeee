@@ -312,4 +312,14 @@ RimeApi* selectedRimeApi() {
     return selected->second.api;
 }
 
+#ifdef DIRECT_RIME_HAS_LOG_HANDLER
+decltype(&RimeSetLogHandler) selectedLogHandler() {
+    if (selectedIdentity.empty()) return &RimeSetLogHandler;
+    // Forks have appended incompatible functions at this position in RimeApi.
+    // A named export is safe to resolve independently of that table layout.
+    return reinterpret_cast<decltype(&RimeSetLogHandler)>(
+        dlsym(externalSlots.at(selectedIdentity).handle, "RimeSetLogHandler"));
+}
+#endif
+
 }  // namespace direct_rime

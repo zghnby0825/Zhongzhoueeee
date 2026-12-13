@@ -35,6 +35,7 @@ import org.fcitx.fcitx5.android.ui.main.settings.voice.JsVoicePluginsActivity
 import org.fcitx.fcitx5.android.ui.main.rimeupdate.RimeSchemeUpdateActivity
 import org.fcitx.fcitx5.android.ui.main.stats.InputStatsActivity
 import org.fcitx.fcitx5.android.input.voice.js.JsAppButtonBinding
+import org.fcitx.fcitx5.android.input.voice.js.JsServiceModeBinding
 import org.fcitx.fcitx5.android.utils.AppUtil
 import org.fcitx.fcitx5.android.utils.InputMethodUtil
 import org.fcitx.fcitx5.android.utils.buildDocumentsProviderIntent
@@ -140,6 +141,7 @@ sealed class ButtonAction {
          */
         fun fromId(id: String): ButtonAction? =
             JsAppButtonBinding.decode(id)?.let { JsAppButtonAction(it.pluginId, it.appId) }
+                ?: JsServiceModeBinding.decode(id)?.let(::JsServiceModeButtonAction)
                 ?: allActions.find { it.id == id }
 
         /**
@@ -155,6 +157,7 @@ sealed class ButtonAction {
                 ClipboardAction,
                 VoiceInputAction,
                 AiAssistantAction,
+                TextProcessingAction,
                 JsToolsAction,
                 ThemeToggleAction,
                 RandomThemeAction,
@@ -202,6 +205,7 @@ sealed class ButtonAction {
                 ClipboardAction,
                 VoiceInputAction,
                 AiAssistantAction,
+                TextProcessingAction,
                 JsToolsAction,
                 ThemeToggleAction,
                 RandomThemeAction
@@ -220,7 +224,8 @@ sealed class ButtonAction {
                 InputMethodOptionsAction,
                 ReloadConfigAction,
                 VirtualKeyboardAction,
-                OneHandedKeyboardAction
+                OneHandedKeyboardAction,
+                TextProcessingAction
             )
         }
 
@@ -1069,6 +1074,9 @@ internal data class JsAppButtonAction(
     override val iconSlot = when (pluginId to appId) {
         "js:youdao-free-translate" to "youdao_translate" -> "toolbar.js_app.youdao_translate"
         "js:bilibili-translate" to "bilibili_translate" -> "toolbar.js_app.bilibili_translate"
+        "js:zdic-foxy" to "zdic_lookup" -> "toolbar.js_app.zdic_lookup"
+        "js:baidu-baike-foxy" to "baidu_baike" -> "toolbar.js_app.baidu_baike"
+        "js:today-foxy" to "today" -> "toolbar.js_app.today"
         else -> "toolbar.js_tools"
     }
     override val hasLongPress = true

@@ -7,6 +7,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import org.fcitx.fcitx5.android.FcitxApplication
+import org.fcitx.fcitx5.android.daemon.FcitxDaemon
 import org.fcitx.fcitx5.android.core.engine.PluginRimeEngineAuthorization
 import org.fcitx.fcitx5.android.core.engine.RimeEngineKind
 import org.fcitx.fcitx5.android.core.engine.RimeEngineRepository
@@ -26,6 +27,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /** Exercise the existing dispatcher, maintenance and repository guards with no native engine. */
 @RunWith(RobolectricTestRunner::class)
@@ -54,14 +59,62 @@ class DirectRimeManagementCommandContractTest {
         return ReflectionHelpers.getField(backend, "config")
     }
 
+    private fun userDataGuard(blocked: Boolean) {
+        FcitxDaemon::class.java.getDeclaredField("userDataIoInProgress").apply {
+            isAccessible = true
+            setBoolean(FcitxDaemon, blocked)
+        }
+    }
+
+    private fun shutdownGuard(blocked: Boolean) {
+        FcitxDaemon::class.java.getDeclaredField("shutdownRequested").apply {
+            isAccessible = true
+            setBoolean(FcitxDaemon, blocked)
+        }
+    }
+
+    private fun zip(file: File, vararg entries: Pair<String, String>) {
+        ZipOutputStream(file.outputStream()).use { zip ->
+            entries.forEach { (name, contents) ->
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(contents.toByteArray())
+                zip.closeEntry()
+            }
+        }
+    }
+
+    private fun prepareImportArchive(): File {
+        val backendContext = ReflectionHelpers.getField<android.content.Context>(backend, "context")
+        val directory = File(backendContext.cacheDir, "rime-import")
+        directory.deleteRecursively()
+        check(directory.mkdirs() || directory.isDirectory)
+        return File(directory, "profile.zip").also {
+            zip(it, "default.yaml" to "schema_list: []\n", "custom.dict.yaml" to "entries")
+        }
+    }
+
+    private fun importConfig(archive: File, destination: File) = RawConfig(arrayOf(
+        RawConfig("Archive", archive.absolutePath), RawConfig("Destination", destination.absolutePath),
+    ))
+
+    private fun importArtifacts(parent: File) = parent.listFiles().orEmpty().filter {
+        it.name.startsWith("import-") || it.name.startsWith(".import-")
+    }
+
     @After fun close() {
         if (::backend.isInitialized) {
             backend.lifeCycleScope.cancel()
             ReflectionHelpers.getField<CoroutineScope>(backend, "engineScope").cancel()
             val events = ReflectionHelpers.getField<InputEventQueue>(backend, "events")
             ReflectionHelpers.getField<Channel<Unit>>(events, "available").cancel()
+            runCatching {
+                val backendContext = ReflectionHelpers.getField<android.content.Context>(backend, "context")
+                File(backendContext.cacheDir, "rime-import").deleteRecursively()
+            }
             owner.close()
         }
+        userDataGuard(false)
+        shutdownGuard(false)
         ReflectionHelpers.setField(RimeEngineStore, "instance", previousRepository)
         ReflectionHelpers.setField(FcitxApplication.getInstance(), "isDirectBootMode", previousDirectBoot)
     }
@@ -165,6 +218,127 @@ class DirectRimeManagementCommandContractTest {
 
         assertTrue(failure is IllegalArgumentException)
         assertEquals("外部引擎正在使用；请在“Rime 引擎变体”页面更改它绑定的工作目录", failure?.message)
+    }
+
+    @Test fun importPublishesAStagedArchiveAndRestartsNativeAgainstTheImportedProfile() = runBlocking {
+        val config = createBackend()
+        config.load()
+        ReflectionHelpers.setField(backend, "started", true)
+        val nativeCalls = CopyOnWriteArrayList<String>()
+        NativeTestShadow.delegate = object : NativeTestDelegate {
+            override fun stop() { nativeCalls += "stop" }
+            override fun start(shared: String, user: String, version: String, fullCheck: Boolean, minLogLevel: Int) {
+                nativeCalls += "start:" + File(user).name + ":" + fullCheck
+            }
+            override fun schemaEntries() = emptyArray<String>()
+        }
+        val archive = prepareImportArchive()
+        val destination = temporary.newFolder("import-parent")
+
+        backend.setAddonSubConfig("rime", "import-profile", importConfig(archive, destination))
+
+        val imported = importArtifacts(destination).single()
+        assertEquals(imported.name, config.current)
+        assertEquals(imported.canonicalFile, config.user.canonicalFile)
+        assertEquals("schema_list: []\n", File(imported, "default.yaml").readText())
+        assertEquals("entries", File(imported, "custom.dict.yaml").readText())
+        assertEquals(listOf("stop", "start:" + imported.name + ":true"), nativeCalls.toList())
+        assertFalse(ReflectionHelpers.getField<Boolean>(backend, "maintenance"))
+        repository.requireProfileMutationIdle()
+    }
+
+    @Test fun importRevalidatesStartedBeforeCommitAndCleansTheStagedArchive() = runBlocking {
+        val config = createBackend()
+        config.load()
+        val archive = prepareImportArchive()
+        val destination = temporary.newFolder("import-parent")
+        val generation = backend.inputSession
+
+        val failure = runCatching {
+            backend.setAddonSubConfig("rime", "import-profile", importConfig(archive, destination))
+        }.exceptionOrNull()
+
+        assertTrue(failure is IllegalArgumentException)
+        assertEquals("输入引擎已停止，导入已取消", failure?.message)
+        assertEquals("rime", config.current)
+        assertTrue(backend.inputSession > generation)
+        assertTrue(importArtifacts(destination).isEmpty())
+        assertFalse(ReflectionHelpers.getField<Boolean>(backend, "maintenance"))
+    }
+
+    @Test fun importControlPlaneLeaseRejectsUserDataIoBeforeTouchingTheDestination() = runBlocking {
+        createBackend().load()
+        val archive = prepareImportArchive()
+        val destination = temporary.newFolder("import-parent")
+        val generation = backend.inputSession
+        userDataGuard(true)
+
+        val failure = runCatching {
+            backend.setAddonSubConfig("rime", "import-profile", importConfig(archive, destination))
+        }.exceptionOrNull()
+
+        assertTrue(failure is IllegalStateException)
+        assertEquals("用户数据正在备份或恢复，请完成后重试", failure?.message)
+        assertEquals(generation, backend.inputSession)
+        assertTrue(importArtifacts(destination).isEmpty())
+        assertFalse(ReflectionHelpers.getField<Boolean>(backend, "maintenance"))
+    }
+
+    @Test fun importControlPlaneLeaseRejectsShutdownBeforeTouchingTheDestination() = runBlocking {
+        createBackend().load()
+        val archive = prepareImportArchive()
+        val destination = temporary.newFolder("import-parent")
+        val generation = backend.inputSession
+        shutdownGuard(true)
+
+        val failure = runCatching {
+            backend.setAddonSubConfig("rime", "import-profile", importConfig(archive, destination))
+        }.exceptionOrNull()
+
+        assertTrue(failure is IllegalStateException)
+        assertEquals("The input engine is shutting down.", failure?.message)
+        assertEquals(generation, backend.inputSession)
+        assertTrue(importArtifacts(destination).isEmpty())
+        assertFalse(ReflectionHelpers.getField<Boolean>(backend, "maintenance"))
+    }
+
+    @Test fun daemonShutdownGuardRejectsLateControlPlaneRevalidation() {
+        shutdownGuard(true)
+
+        val failure = runCatching { FcitxDaemon.requireNotShuttingDown() }.exceptionOrNull()
+
+        assertTrue(failure is IllegalStateException)
+        assertEquals("The input engine is shutting down.", failure?.message)
+    }
+
+    @Test fun setImConfigWritesTheSharedOptionWhenUserDataIsAvailable() = runBlocking {
+        val config = createBackend()
+        val options = File(config.root, "config/conf/rime.conf")
+        options.delete()
+        config.load()
+
+        backend.setImConfig("rime", RawConfig(arrayOf(RawConfig("PreeditMode", "CommitPreview"))))
+
+        assertEquals("CommitPreview", config.preeditMode)
+        assertTrue(options.isFile)
+        assertTrue(options.readText().contains("CommitPreview"))
+    }
+
+    @Test fun setImConfigRejectsWritesWhileUserDataIoIsInProgress() = runBlocking {
+        val config = createBackend()
+        val options = File(config.root, "config/conf/rime.conf")
+        options.delete()
+        config.load()
+        userDataGuard(true)
+
+        val failure = runCatching {
+            backend.setImConfig("rime", RawConfig(arrayOf(RawConfig("PreeditMode", "CommitPreview"))))
+        }.exceptionOrNull()
+
+        assertTrue(failure is IllegalStateException)
+        assertEquals("用户数据正在备份或恢复，请完成后重试", failure?.message)
+        assertEquals("No", config.preeditMode)
+        assertFalse(options.exists())
     }
 
     @Test fun importReportsTheMissingArchiveAfterTheExistingGuardsPass() = runBlocking {

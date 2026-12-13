@@ -51,8 +51,11 @@ internal fun Theme.surfaceDrawable(surface: ThemeSurface, useNinePatch: Boolean 
     (this as? Theme.Custom)?.surfaceImages?.get(surface)?.let { path ->
         when (surface) {
             ThemeSurface.SPACE_DECORATION -> ThemeSurfaceImage.decoration(path)
-            ThemeSurface.BAR, ThemeSurface.SPACE, ThemeSurface.SPACE_PRESSED ->
-                ThemeSurfaceImage.drawable(path, useNinePatch, preservePatchHeight = true)
+            // BAR 是横向长条背景，保持贴图的原始高度可避免被键盘行高拉伸变形。
+            // SPACE/SPACE_PRESSED 则必须按按键实际 bounds 拉伸：主题作者给出的空格贴图
+            // （如「增高」系列 421x140）尺寸与普通键不同，若沿用 preservePatchHeight，
+            // 会按贴图宽高比等比缩放并居中，在空格键上留下上下留白，看起来比相邻键矮一截。
+            ThemeSurface.BAR -> ThemeSurfaceImage.drawable(path, useNinePatch, preservePatchHeight = true)
             else -> ThemeSurfaceImage.drawable(path, useNinePatch)
         }
     }

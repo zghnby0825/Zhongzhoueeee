@@ -1,7 +1,15 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 package org.fcitx.fcitx5.android.ui.main.settings.behavior.manager
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import org.fcitx.fcitx5.android.core.Action
+import org.fcitx.fcitx5.android.core.FcitxAPI
+import org.fcitx.fcitx5.android.core.FcitxEvent
+import org.fcitx.fcitx5.android.core.FcitxImmediateState
+import org.fcitx.fcitx5.android.core.FormattedText
+import org.fcitx.fcitx5.android.core.InputMethodEntry
+import org.fcitx.fcitx5.android.core.InputMethodSubMode
 import org.fcitx.fcitx5.android.daemon.FcitxConnection
 import org.fcitx.fcitx5.android.input.keyboard.LayoutVariant
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.utils.LayoutJsonUtils
@@ -10,6 +18,73 @@ import org.junit.Test
 import java.lang.reflect.Proxy
 
 class SubModeSchemaLabelsTest {
+    @Test fun currentSubModeLookupUsesOnlyPublishedImmediateState() {
+        val ime = InputMethodEntry("rime").copy(
+            uniqueName = "rime",
+            subMode = InputMethodSubMode(ids[0], names[0], "")
+        )
+        val actions = schemaMenu(
+            action(100, ids[0], names[0]),
+            action(101, ids[1], names[1])
+        )
+        val connection = immediateConnection(ime, actions)
+
+        val manager = SubModeManager(connection, emptyArray(), emptyMap())
+        val (currentIme, labels) = manager.fetchCurrentImeAndSubModeLabels("rime")
+
+        assertSame(ime, currentIme)
+        assertEquals(names, labels)
+        assertEquals(names.zip(ids).toMap(), manager.nameToIdMap)
+    }
+
+    @Test fun emptyPublishedActionsKeepOnlyTheCurrentSubModeLabel() {
+        val ime = InputMethodEntry("rime").copy(
+            uniqueName = "rime",
+            subMode = InputMethodSubMode(ids[0], names[0], "")
+        )
+        val manager = SubModeManager(immediateConnection(ime, emptyArray()), emptyArray(), emptyMap())
+
+        val (currentIme, labels) = manager.fetchCurrentImeAndSubModeLabels("rime")
+
+        assertSame(ime, currentIme)
+        assertEquals(listOf(names[0]), labels)
+        assertTrue(manager.nameToIdMap.isEmpty())
+    }
+
+    @Test fun emptyPublishedActionsAndBlankSubModeProduceNoLabels() {
+        val ime = InputMethodEntry("rime").copy(
+            uniqueName = "rime",
+            subMode = InputMethodSubMode("", "", "")
+        )
+        val manager = SubModeManager(immediateConnection(ime, emptyArray()), emptyArray(), emptyMap())
+
+        val (currentIme, labels) = manager.fetchCurrentImeAndSubModeLabels("rime")
+
+        assertSame(ime, currentIme)
+        assertEquals(emptyList<String>(), labels)
+        assertTrue(manager.nameToIdMap.isEmpty())
+    }
+
+    @Test fun immediateReadFailureDegradesToNoCurrentImeOrLabels() {
+        val connection = object : FcitxConnection {
+            override fun <T> runImmediately(block: FcitxImmediateState.() -> T): T =
+                throw IllegalStateException("not ready")
+            override suspend fun <T> runOnReady(block: suspend FcitxAPI.() -> T): T =
+                error("Settings inspection must not wait for owner operations")
+            override fun runIfReady(block: suspend FcitxAPI.() -> Unit) {
+                error("Settings inspection must not queue owner operations")
+            }
+            override val lifecycleScope: CoroutineScope
+                get() = error("Settings inspection must not start engine work")
+        }
+        val manager = SubModeManager(connection, emptyArray(), emptyMap())
+
+        val (currentIme, labels) = manager.fetchCurrentImeAndSubModeLabels("rime")
+
+        assertNull(currentIme)
+        assertEquals(emptyList<String>(), labels)
+    }
+
     @Test fun selectedSchemaUsesCheckedActionEvenWhenRootDisplaysLatinMode() {
         val schemas = schemaMenu(
             action(100, "one", "One").copy(isCheckable = true),
@@ -43,6 +118,27 @@ class SubModeSchemaLabelsTest {
             action(9, "separator", separator = true), action(11, "deploy", "重新部署")
         ))
     )
+
+    private fun immediateConnection(ime: InputMethodEntry, actions: Array<Action>): FcitxConnection {
+        val published = object : FcitxImmediateState {
+            override val eventFlow = MutableSharedFlow<FcitxEvent<*>>()
+            override val isReady = true
+            override val inputMethodEntryCached = ime
+            override val statusAreaActionsCached = actions
+            override val clientPreeditCached = FormattedText.Empty
+            override val inputPanelCached = FcitxEvent.InputPanelEvent.Data()
+        }
+        return object : FcitxConnection {
+            override fun <T> runImmediately(block: FcitxImmediateState.() -> T): T = block(published)
+            override suspend fun <T> runOnReady(block: suspend FcitxAPI.() -> T): T =
+                error("Settings inspection must not wait for owner operations")
+            override fun runIfReady(block: suspend FcitxAPI.() -> Unit) {
+                error("Settings inspection must not queue owner operations")
+            }
+            override val lifecycleScope: CoroutineScope
+                get() = error("Settings inspection must not start engine work")
+        }
+    }
 
     private fun nameToIdMap(): Map<String, String> = SubModeManager.resolveSchemaNameToIdMap(
         schemaMenu(*ids.mapIndexed { index, id -> action(100 + index, id, names[index]) }.toTypedArray()),

@@ -18,6 +18,10 @@ internal object ProfileArchive {
         return topLevel.single().takeIf { it.isNotEmpty() && it != "." && it != ".." }
     }
 
+    private fun throwIfInterrupted() {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("解压已取消")
+    }
+
     fun extract(input: InputStream, staging: File, maxBytes: Long = 512L * 1024 * 1024) {
         check(!staging.exists() && staging.mkdirs())
         val scratch = File(staging.parentFile, ".${staging.name}-extract-${UUID.randomUUID()}")
@@ -30,8 +34,10 @@ internal object ProfileArchive {
             var bytes = 0L
             var entries = 0
             val seen = HashSet<String>()
+            val buffer = ByteArray(32 * 1024)
             ZipInputStream(input).use { zip ->
                 while (true) {
+                    throwIfInterrupted()
                     val entry = zip.nextEntry ?: break
                     require(++entries <= 20_000) { "压缩包文件数量过多" }
                     val path = entry.name
@@ -40,18 +46,22 @@ internal object ProfileArchive {
                     val target = File(scratch, path)
                     require(target.canonicalPath.startsWith(stagingRoot)) { "压缩包路径越界" }
                     require(seen.add(target.canonicalPath)) { "压缩包含有重复路径" }
-                    if (entry.isDirectory) check(target.mkdirs() || target.isDirectory)
-                    else {
+                    val output = if (entry.isDirectory) {
+                        check(target.mkdirs() || target.isDirectory)
+                        null
+                    } else {
                         check(target.parentFile!!.mkdirs() || target.parentFile!!.isDirectory)
-                        target.outputStream().use { output ->
-                            val buffer = ByteArray(32 * 1024)
-                            while (true) {
-                                val count = zip.read(buffer)
-                                if (count < 0) break
-                                bytes += count
-                                require(bytes <= maxBytes) { "解压数据超过上限" }
-                                output.write(buffer, 0, count)
-                            }
+                        target.outputStream()
+                    }
+                    // Consume every entry here so closeEntry() cannot silently drain directory data.
+                    output.use { sink ->
+                        while (true) {
+                            throwIfInterrupted()
+                            val count = zip.read(buffer)
+                            if (count < 0) break
+                            bytes += count
+                            require(bytes <= maxBytes) { "解压数据超过上限" }
+                            sink?.write(buffer, 0, count)
                         }
                     }
                     zip.closeEntry()

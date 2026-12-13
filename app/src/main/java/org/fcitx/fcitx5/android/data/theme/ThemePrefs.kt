@@ -5,15 +5,20 @@
 
 package org.fcitx.fcitx5.android.data.theme
 
+import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import androidx.annotation.StringRes
 import androidx.core.content.edit
+import androidx.preference.Preference
 import org.fcitx.fcitx5.android.BuildConfig
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreference
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceCategory
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceEnum
+import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceUi
+import org.fcitx.fcitx5.android.input.keyboard.KeyEffectStyle
+import org.fcitx.fcitx5.android.input.keyboard.LandedDirection
 
 class ThemePrefs(sharedPreferences: SharedPreferences) :
     ManagedPreferenceCategory(R.string.theme, sharedPreferences) {
@@ -51,6 +56,53 @@ class ThemePrefs(sharedPreferences: SharedPreferences) :
 
     val keyRippleMode = enumList(R.string.key_ripple_mode, "key_ripple_mode", KeyRippleMode.None)
 
+    // 柔性反馈：按键按下时的果冻形变，默认关闭。
+    val keyJellyEnabled = switch(R.string.key_jelly_enable, "key_jelly_enabled", false)
+
+    val keyJellyScale = int(
+        R.string.key_jelly_scale,
+        "key_jelly_scale",
+        50,
+        10,
+        80,
+        "%",
+        5,
+        enableUiOn = { keyJellyEnabled.getValue() }
+    )
+
+    val keyJellyDuration = int(
+        R.string.key_jelly_duration,
+        "key_jelly_duration",
+        500,
+        100,
+        1000,
+        "ms",
+        50,
+        enableUiOn = { keyJellyEnabled.getValue() }
+    )
+
+    val keyJellyTilt = int(
+        R.string.key_jelly_tilt,
+        "key_jelly_tilt",
+        0,
+        0,
+        90,
+        "°",
+        5,
+        enableUiOn = { keyJellyEnabled.getValue() }
+    )
+
+    val keyJellyBgSquash = int(
+        R.string.key_jelly_bg_squash,
+        "key_jelly_bg_squash",
+        75,
+        0,
+        100,
+        "%",
+        5,
+        enableUiOn = { keyJellyEnabled.getValue() }
+    )
+
     init {
         val legacyKey = "key_ripple_effect"
         if (sharedPreferences.contains(legacyKey)) {
@@ -71,6 +123,122 @@ class ThemePrefs(sharedPreferences: SharedPreferences) :
     val wideKeyFaceIcons = switch(
         R.string.wide_key_face_icons, "wide_key_face_icons", false,
         summary = R.string.wide_key_face_icons_summary
+    )
+
+    // 「指尖生花」按键特效：默认关闭，避免改变原有的按键观感。
+    val keyEffectEnabled = switch(R.string.key_effect_enable, "key_effect_enabled", false)
+
+    val keyEffectStyle = enumList(
+        R.string.key_effect_style,
+        "key_effect_style",
+        KeyEffectStyle.OFF,
+        enableUiOn = { keyEffectEnabled.getValue() }
+    )
+
+    val keyEffectSpeed = int(
+        R.string.key_effect_speed,
+        "key_effect_speed",
+        100,
+        30,
+        300,
+        "%",
+        10,
+        enableUiOn = { keyEffectEnabled.getValue() }
+    )
+
+    val keyEffectDensity = int(
+        R.string.key_effect_density,
+        "key_effect_density",
+        100,
+        30,
+        200,
+        "%",
+        10,
+        enableUiOn = { keyEffectEnabled.getValue() }
+    )
+
+    // 按键光效自定义主色：关闭时跟随主题强调色。
+    val keyEffectCustomColorEnabled = switch(
+        R.string.key_effect_custom_color_enabled,
+        "key_effect_custom_color_enabled",
+        false,
+        enableUiOn = { keyEffectEnabled.getValue() }
+    )
+
+    val keyEffectCustomColor = ManagedPreference.PString(
+        sharedPreferences,
+        "key_effect_custom_color",
+        "", // 启用自定义颜色时，空值表示每次触发随机取色。
+    ).also { preference ->
+        preference.register()
+        object : ManagedPreferenceUi<Preference>(
+            preference.key,
+            enableUiOn = { keyEffectEnabled.getValue() && keyEffectCustomColorEnabled.getValue() },
+        ) {
+            override fun createUi(context: Context) = Preference(context).apply {
+                key = preference.key
+                isPersistent = false
+                isIconSpaceReserved = false
+                isSingleLineTitle = false
+                setTitle(R.string.key_effect_custom_color)
+            }
+        }.registerUi()
+    }
+
+    // 「落字」上屏特效：文字上屏时逐字飘散，默认关闭。
+    val landedEffectEnabled = switch(R.string.landed_effect_enable, "landed_effect_enabled", false)
+
+    val landedEffectDirection = enumList(
+        R.string.landed_effect_direction,
+        "landed_effect_direction",
+        LandedDirection.UP,
+        enableUiOn = { landedEffectEnabled.getValue() }
+    )
+
+    // 落字字号：相对基准字号的百分比。基准为键盘高度的 11%。
+    val landedEffectSize = int(
+        R.string.landed_effect_size,
+        "landed_effect_size",
+        100,
+        40,
+        200,
+        "%",
+        10,
+        enableUiOn = { landedEffectEnabled.getValue() }
+    )
+
+    // 落字速度：100% 为基准，倍率越大，播放时间越短。
+    val landedEffectSpeed = int(
+        R.string.landed_effect_speed,
+        "landed_effect_speed",
+        100,
+        30,
+        300,
+        "%",
+        10,
+        enableUiOn = { landedEffectEnabled.getValue() }
+    )
+
+    // 落字字符类别控制：三类可独立勾选。默认全开。
+    val landedAllowHan = switch(
+        R.string.landed_allow_han, "landed_allow_han", true,
+        enableUiOn = { landedEffectEnabled.getValue() }
+    )
+    val landedAllowAlpha = switch(
+        R.string.landed_allow_alpha, "landed_allow_alpha", true,
+        enableUiOn = { landedEffectEnabled.getValue() }
+    )
+    val landedAllowSymbol = switch(
+        R.string.landed_allow_symbol, "landed_allow_symbol", true,
+        enableUiOn = { landedEffectEnabled.getValue() }
+    )
+
+    // InputView reads these when emitting a hit or an accepted commit.
+    val typingEffectPrefNames = setOf(
+        keyEffectEnabled.key, keyEffectStyle.key, keyEffectSpeed.key, keyEffectDensity.key,
+        keyEffectCustomColorEnabled.key, keyEffectCustomColor.key,
+        landedEffectEnabled.key, landedEffectDirection.key, landedEffectSize.key, landedEffectSpeed.key,
+        landedAllowHan.key, landedAllowAlpha.key, landedAllowSymbol.key,
     )
 
     val moveMainTextForAltLabel = switch(
@@ -246,6 +414,17 @@ class ThemePrefs(sharedPreferences: SharedPreferences) :
         "follow_system_dark_mode",
         true,
         summary = R.string.follow_system_day_night_theme_summary
+    )
+
+    /**
+     * 每次键盘升起时从主题库随机挑一个主题设为当前主题。
+     * 与「随机主题」（随机生成配色）无关，这里只是在**已有**主题之间轮换。
+     */
+    val randomThemeOnShow = switch(
+        R.string.random_theme_on_show,
+        "random_theme_on_show",
+        false,
+        summary = R.string.random_theme_on_show_summary
     )
 
     /** 关闭跟随系统夜间模式时保留的固定亮暗选择。 */

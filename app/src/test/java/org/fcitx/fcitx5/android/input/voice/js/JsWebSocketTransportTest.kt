@@ -2,15 +2,23 @@
 package org.fcitx.fcitx5.android.input.voice.js
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.ByteString
 import okio.ByteString.Companion.encodeUtf8
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -34,6 +42,225 @@ class JsWebSocketTransportTest {
         server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
         return server to OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY)
             .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager).build()
+    }
+
+    private class SecretSocket : WebSocket {
+        val messages = mutableListOf<String>()
+        var failure: Throwable? = null
+        override fun request() = Request.Builder().url("https://example.test/socket").build()
+        override fun queueSize() = 0L
+        override fun send(text: String): Boolean {
+            failure?.let { throw it }
+            messages += text
+            return true
+        }
+        override fun send(bytes: ByteString) = error("This fixture only accepts text frames")
+        override fun close(code: Int, reason: String?) = true
+        override fun cancel() = Unit
+    }
+
+    private class SecretSession(private val session: JsHostSession = JsHostSession.APP) {
+        val js = JsVoiceRuntime.create()
+        val socket = SecretSocket()
+        val destination = "https://example.test/socket".toHttpUrl()
+        val secretFields = mutableListOf<String>()
+        var allowed = true
+        var stored: String? = "host-only-credential"
+        var resolve: () -> String? = { stored }
+        var checks = 0
+        val transport = JsWebSocketTransport(
+            http = OkHttpClient(),
+            authorizeUrl = { destination },
+            authorizeSend = {
+                check(it == destination)
+                checks++
+                check(allowed) { "Network permission revoked" }
+            },
+            headers = { _, _, _, _ -> emptyMap() },
+            secret = { field ->
+                secretFields += field
+                require(field == "apiKey") { "Undeclared credential" }
+                resolve()
+            },
+            receive = { event -> check(event is WsInbound.Closed); true },
+        )
+
+        suspend fun initialize() {
+            // Reuse the existing close-race fixture technique without making a network request.
+            val connection = Class.forName(JsWebSocketTransport::class.java.name + "\$Connection")
+                .getDeclaredConstructor(HttpUrl::class.java).apply { isAccessible = true }
+                .newInstance(destination)
+            connection.javaClass.getDeclaredMethod("attach", WebSocket::class.java)
+                .apply { isAccessible = true }.invoke(connection, socket)
+            JsWebSocketTransport::class.java.getDeclaredField("connections").apply { isAccessible = true }
+                .set(transport, ConcurrentHashMap<String, Any>().apply { put("owned", connection) })
+            JsVoiceStubNatives.install(js, "zh-CN", session)
+            transport.install(js)
+            JsVoiceRuntime.initialize(js, JsVoicePrelude.SOURCE)
+        }
+
+        fun call(json: String, marker: String = "__API_KEY__", field: String = "apiKey", id: String = "owned") =
+            "foxy.websocket.sendWithSecret(" + listOf(id, field, marker, json).joinToString(",") { JsonPrimitive(it).toString() } + ")"
+
+        suspend fun send(json: String, marker: String = "__API_KEY__", field: String = "apiKey", id: String = "owned") =
+            js.evaluate<String>("String(" + call(json, marker, field, id) + ")")
+
+        suspend fun reject(json: String, marker: String = "__API_KEY__", field: String = "apiKey", id: String = "owned") {
+            val call = call(json, marker, field, id)
+            val failure = runCatching { js.evaluate<String>("String(" + call + ")") }.exceptionOrNull()
+            assertNotNull("Expected this frame to be rejected", failure)
+            assertTrue(failure!!.message.orEmpty().contains("WebSocket secret send failed"))
+            assertFalse(failure.stackTraceToString().contains("host-only-credential"))
+            // Plugins often log a caught Error; neither its text nor stack may contain a secret.
+            val scriptError = js.evaluate<String>(
+                "(function(){try{" + call + ";return 'sent';}catch(e){return String(e)+'\\n'+String(e.stack);}})()"
+            )
+            assertTrue(scriptError.contains("WebSocket secret send failed"))
+            assertFalse(scriptError.contains("host-only-credential"))
+            assertTrue(socket.messages.isEmpty())
+        }
+
+        fun close() {
+            transport.closeAll()
+            js.close()
+        }
+    }
+
+    @Test fun secretFrameSubstitutesOnlyOneStringValueWithoutReturningIt() = runBlocking {
+        for (session in listOf(JsHostSession.APP, JsHostSession.VOICE)) {
+            val fixture = SecretSession(session)
+            try {
+                fixture.initialize()
+                fixture.stored = "host-only-credential\"\\\n中😀"
+                val template = """ { "key" : "__API_KEY__", "n":1e+03, "nested":[true,null,"plain"] } """
+                assertEquals("null", fixture.send(template))
+                assertEquals(
+                    template.replace("\"__API_KEY__\"", JsonPrimitive(fixture.stored).toString()),
+                    fixture.socket.messages.single(),
+                )
+                assertEquals(listOf("apiKey"), fixture.secretFields)
+                assertEquals(2, fixture.checks)
+                assertEquals("null", fixture.send(JsonPrimitive("__API_KEY__").toString()))
+                assertEquals(JsonPrimitive(fixture.stored).toString(), fixture.socket.messages.last())
+                assertEquals(
+                    fixture.stored,
+                    (Json.parseToJsonElement(fixture.socket.messages.first()).jsonObject["key"] as JsonPrimitive).content,
+                )
+            } finally { fixture.close() }
+        }
+    }
+
+    @Test fun secretFrameRejectsMissingDuplicateEmbeddedOrNonValueMarkersBeforeReadingCredentials() = runBlocking {
+        val fixture = SecretSession()
+        try {
+            fixture.initialize()
+            val invalid = listOf(
+                "{}" to "__API_KEY__",
+                "\n[\"\\n\"]" to "\n",
+                """["\u005f_API_KEY__"]""" to "__API_KEY__",
+                """{"key":":"}""" to ":",
+                """{"key":"__API_KEY__"}""" to "",
+                """{"key":"prefix__API_KEY__suffix"}""" to "__API_KEY__",
+                """{"__API_KEY__":"value"}""" to "__API_KEY__",
+                """{"key":"__API_KEY__","other":"__API_KEY__"}""" to "__API_KEY__",
+                """{"key":"__API_KEY__","key":"__API_KEY__"}""" to "__API_KEY__",
+                """{"key":"__API_KEY__","\u005f_API_KEY__":0}""" to "__API_KEY__",
+                """{"key":"__API_KEY__","other":"prefix\u005f_API_KEY__"}""" to "__API_KEY__",
+                """{"key":"__API_KEY__","other":"__API_KEY____API_KEY__"}""" to "__API_KEY__",
+                """{"key":__API_KEY__}""" to "__API_KEY__",
+                """{"key":"__API_KEY__",}""" to "__API_KEY__",
+                """{"key":"__API_KEY__"} trailing""" to "__API_KEY__",
+                """{"key":"__API_KEY__","n":01}""" to "__API_KEY__",
+                """{"key":"__API_KEY__","b":truthy}""" to "__API_KEY__",
+                """{123:"__API_KEY__"}""" to "__API_KEY__",
+                """{"key":1234}""" to "1234",
+                """{"key":true}""" to "true",
+                """["aba", "ababa"]""" to "aba",
+            )
+            invalid.forEach { (json, marker) -> fixture.reject(json, marker) }
+            assertTrue(fixture.secretFields.isEmpty())
+        } finally { fixture.close() }
+    }
+
+    @Test fun secretFrameRejectsUnknownClosedAndUnauthorizedSocketsBeforeReadingCredentials() = runBlocking {
+        val fixture = SecretSession()
+        try {
+            fixture.initialize()
+            val json = """{"key":"__API_KEY__"}"""
+            fixture.reject(json, id = "foreign")
+            assertEquals(0, fixture.checks)
+            fixture.allowed = false
+            fixture.reject(json)
+            fixture.allowed = true
+            fixture.js.evaluate<String>("String(foxy.websocket.close('owned'))")
+            fixture.reject(json)
+            assertTrue(fixture.secretFields.isEmpty())
+        } finally { fixture.close() }
+    }
+
+    @Test fun secretFrameRejectsBlankUndeclaredAndUnavailableCredentials() = runBlocking {
+        val fixture = SecretSession()
+        try {
+            fixture.initialize()
+            val json = """{"key":"__API_KEY__"}"""
+            fixture.reject(json, field = "")
+            assertTrue(fixture.secretFields.isEmpty())
+            fixture.reject(json, field = "password")
+            assertEquals(listOf("password", "password"), fixture.secretFields)
+            fixture.stored = null
+            fixture.reject(json)
+            fixture.stored = " \r\n\t"
+            fixture.reject(json)
+        } finally { fixture.close() }
+    }
+
+    @Test fun secretFrameRechecksAuthorizationAndSessionAfterResolvingTheSecret() = runBlocking {
+        for (close in listOf(false, true)) {
+            val fixture = SecretSession()
+            try {
+                fixture.initialize()
+                fixture.resolve = {
+                    if (close) fixture.transport.closeAll() else fixture.allowed = false
+                    fixture.stored
+                }
+                fixture.reject("""{"key":"__API_KEY__"}""")
+                assertEquals(listOf("apiKey"), fixture.secretFields)
+            } finally { fixture.close() }
+        }
+    }
+
+    @Test fun secretFrameChecksOriginalAndEscapedUtf8FrameLimits() = runBlocking {
+        val fixture = SecretSession()
+        try {
+            fixture.initialize()
+            val limit = JsVoiceRuntime.WEBSOCKET_BYTES.toInt()
+            fixture.reject("""{"key":"__API_KEY__","padding":"""" + "x".repeat(limit) + "\"}")
+            assertTrue(fixture.secretFields.isEmpty())
+            fixture.stored = "中".repeat(limit / 3 + 1)
+            fixture.reject("""{"key":"__API_KEY__"}""")
+            fixture.stored = "\n".repeat(limit / 2 + 1)
+            fixture.reject("""{"key":"__API_KEY__"}""")
+            // The exact limit is accepted after replacing a short marker, including JSON quotes.
+            fixture.stored = "x".repeat(limit - """{"key":""}""".length)
+            assertEquals("null", fixture.send("""{"key":"__API_KEY__"}"""))
+            assertEquals(limit, fixture.socket.messages.single().toByteArray(Charsets.UTF_8).size)
+        } finally { fixture.close() }
+    }
+
+    @Test fun secretFrameSanitizesStorageAndSocketExceptionsIncludingCauseAndScriptError() = runBlocking {
+        for ((storage, error) in listOf(
+            false to IllegalArgumentException("host-only-credential", IllegalStateException("host-only-credential")),
+            true to IllegalArgumentException("host-only-credential", IllegalStateException("host-only-credential")),
+            false to AssertionError("host-only-credential"),
+            true to AssertionError("host-only-credential"),
+        )) {
+            val fixture = SecretSession()
+            try {
+                fixture.initialize()
+                if (storage) fixture.resolve = { throw error } else fixture.socket.failure = error
+                fixture.reject("""{"key":"__API_KEY__"}""")
+            } finally { fixture.close() }
+        }
     }
 
     @Test fun callbacksAreRegisteredByKindAndDispatchThroughInvoke() = runBlocking {
@@ -98,6 +325,7 @@ class JsWebSocketTransportTest {
                 headerArgs += listOf(secretField, authHeader, authPrefix, headersJson)
                 emptyMap()
             },
+            secret = { field -> check(field == "apiKey"); "host-only-credential" },
             receive = { received += it; true },
         )
         val js = JsVoiceRuntime.create()
@@ -125,6 +353,11 @@ class JsWebSocketTransportTest {
 
             js.evaluate<String>("foxy.websocket.send('" + socket + "','ping')")
             assertEquals("ping", serverMessages.poll(5, TimeUnit.SECONDS))
+            js.evaluate<String>(
+                "String(foxy.websocket.sendWithSecret(" + JsonPrimitive(socket) + ",'apiKey','__API_KEY__'," +
+                    JsonPrimitive("""{"key":"__API_KEY__"}""") + "))"
+            )
+            assertEquals("""{"key":"host-only-credential"}""", serverMessages.poll(5, TimeUnit.SECONDS))
 
             sendAllowed = false
             val revoked = runCatching {

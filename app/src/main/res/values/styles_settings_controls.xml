@@ -32,4 +32,19 @@
         <item name="iconSize">24dp</item>
         <item name="iconGravity">textStart</item>
     </style>
+    <style name="ThemeOverlay.FcitxSettings.ThemeLibrary" parent="">
+        <item name="allowStacking">false</item>
+        <item name="materialAlertDialogButtonSpacerVisibility">@integer/mtrl_view_gone</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Widget.FcitxSettings.ThemeLibraryAction</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Widget.FcitxSettings.ThemeLibraryAction</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.FcitxSettings.ThemeLibraryAction</item>
+    </style>
+    <style name="Widget.FcitxSettings.ThemeLibraryAction" parent="Widget.Material3Expressive.Button.TextButton.Dialog.Flush">
+        <item name="android:minWidth">48dp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingStart">4dp</item>
+        <item name="android:paddingEnd">4dp</item>
+        <item name="android:maxLines">4</item>
+        <item name="android:ellipsize">none</item>
+    </style>
 </resources>

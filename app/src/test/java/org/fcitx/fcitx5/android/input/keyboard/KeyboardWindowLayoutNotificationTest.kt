@@ -22,6 +22,7 @@ import org.fcitx.fcitx5.android.data.theme.ThemePreset
 import org.fcitx.fcitx5.android.input.FcitxInputMethodService
 import org.fcitx.fcitx5.android.input.InputView
 import org.fcitx.fcitx5.android.input.bar.KawaiiBarComponent
+import org.fcitx.fcitx5.android.input.broadcast.PreeditEmptyStateComponent
 import org.fcitx.fcitx5.android.input.wm.InputWindowManager
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.editor.EditorApplicationShadow
 import org.junit.After
@@ -44,10 +45,16 @@ class KeyboardWindowLayoutNotificationTest {
     private val entry = InputMethodEntry("rime")
     private val panel = FcitxEvent.InputPanelEvent.Data()
     private val eventFlow = MutableSharedFlow<FcitxEvent<*>>()
+    private var nextImmediateRead = 0
+    private var activeImmediateRead = -1
+    private val immediateReadProperties = mutableMapOf<Int, MutableSet<String>>()
     private val api = Proxy.newProxyInstance(
         FcitxAPI::class.java.classLoader,
         arrayOf(FcitxAPI::class.java)
     ) { _, method, args ->
+        activeImmediateRead.takeIf { it >= 0 }?.let { read ->
+            immediateReadProperties.getOrPut(read) { mutableSetOf() } += method.name
+        }
         when (method.name) {
             "getEventFlow" -> eventFlow
             "getInputMethodEntryCached" -> entry
@@ -63,7 +70,15 @@ class KeyboardWindowLayoutNotificationTest {
     private val connection = object : FcitxConnection {
         override val interactiveDispatcher = Dispatchers.Unconfined
         override val lifecycleScope = scope
-        override fun <T> runImmediately(block: suspend FcitxAPI.() -> T): T = runBlocking { block(api) }
+        override fun <T> runImmediately(block: org.fcitx.fcitx5.android.core.FcitxImmediateState.() -> T): T {
+            val read = nextImmediateRead++
+            activeImmediateRead = read
+            return try {
+                runBlocking { block(api) }
+            } finally {
+                activeImmediateRead = -1
+            }
+        }
         override suspend fun <T> runOnReady(block: suspend FcitxAPI.() -> T): T = block(api)
         override fun runIfReady(block: suspend FcitxAPI.() -> Unit) = Unit
     }
@@ -80,6 +95,97 @@ class KeyboardWindowLayoutNotificationTest {
             inputView = null
             scope.cancel()
         }
+    }
+
+    private fun createInputView(): InputView {
+        SplitKeyboardStateManager.init(RuntimeEnvironment.getApplication())
+        val service = Robolectric.buildService(FcitxInputMethodService::class.java).get()
+        ReflectionHelpers.setField(service, "fcitx", connection)
+        val inputView = InputView(service, connection, ThemePreset.PixelLight)
+            .also { this.inputView = it }
+        service.inputView = inputView
+        shadowOf(Looper.getMainLooper()).idle()
+        return inputView
+    }
+
+    private fun resetImmediateReadTracking() {
+        activeImmediateRead = -1
+        nextImmediateRead = 0
+        immediateReadProperties.clear()
+    }
+
+    @Test
+    fun initialKeyboardViewCreationUsesOneImmediateFrameForLifecycleAndAttach() {
+        SplitKeyboardStateManager.init(RuntimeEnvironment.getApplication())
+        val service = Robolectric.buildService(FcitxInputMethodService::class.java).get()
+        ReflectionHelpers.setField(service, "fcitx", connection)
+        resetImmediateReadTracking()
+
+        val inputView = InputView(service, connection, ThemePreset.PixelLight)
+            .also { this.inputView = it }
+        service.inputView = inputView
+
+        val frameKeys = setOf("getInputMethodEntryCached", "getInputPanelCached")
+        val orderedReads = immediateReadProperties.entries.sortedBy { it.key }
+        val firstFullFrame = orderedReads.firstOrNull { it.value.containsAll(frameKeys) }
+        assertTrue(firstFullFrame != null)
+        assertFalse(orderedReads.any { read ->
+            read.key < firstFullFrame!!.key &&
+                read.value.any { key -> key in frameKeys } &&
+                !read.value.containsAll(frameKeys)
+        })
+    }
+
+    @Test
+    fun startHandleFcitxEventCapturesTheInitialDisplayFrameInOneImmediateRead() {
+        val inputView = createInputView()
+        resetImmediateReadTracking()
+
+        ReflectionHelpers.callInstanceMethod<Unit>(inputView, "onStartHandleFcitxEvent")
+
+        val frameKeys = setOf(
+            "getInputPanelCached",
+            "getInputMethodEntryCached",
+            "getStatusAreaActionsCached"
+        )
+        assertEquals(1, immediateReadProperties.values.count { it.containsAll(frameKeys) })
+        assertFalse(immediateReadProperties.values.any { read ->
+            read.any { key -> key in frameKeys } && !read.containsAll(frameKeys)
+        })
+    }
+
+    @Test
+    fun attachLayoutSeedsImeAndPanelFromOneImmediateRead() {
+        val inputView = createInputView()
+        val keyboardWindow = ReflectionHelpers.getField<KeyboardWindow>(inputView, "keyboardWindow")
+        resetImmediateReadTracking()
+
+        ReflectionHelpers.callInstanceMethod<Unit>(
+            keyboardWindow,
+            "attachLayout",
+            ReflectionHelpers.ClassParameter.from(String::class.java, NumberKeyboard.Name)
+        )
+
+        val frameKeys = setOf("getInputMethodEntryCached", "getInputPanelCached")
+        assertEquals(1, immediateReadProperties.values.count { it.containsAll(frameKeys) })
+        assertFalse(immediateReadProperties.values.any { read ->
+            read.any { key -> key in frameKeys } && !read.containsAll(frameKeys)
+        })
+    }
+
+    @Test
+    fun preeditEmptyStateDefaultsCaptureBothPreeditsInOneImmediateRead() {
+        val inputView = createInputView()
+        val component = ReflectionHelpers.getField<PreeditEmptyStateComponent>(inputView, "preeditEmptyState")
+        resetImmediateReadTracking()
+
+        component.updatePreeditEmptyState()
+
+        val frameKeys = setOf("getClientPreeditCached", "getInputPanelCached")
+        assertEquals(1, immediateReadProperties.values.count { it.containsAll(frameKeys) })
+        assertFalse(immediateReadProperties.values.any { read ->
+            read.any { key -> key in frameKeys } && !read.containsAll(frameKeys)
+        })
     }
 
     @Test

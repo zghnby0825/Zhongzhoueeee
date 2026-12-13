@@ -113,7 +113,7 @@ class JsAppSourceLifecycleTest {
         val engineJobs = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         service.fcitx = object : FcitxConnection {
             override val lifecycleScope get() = engineJobs
-            override fun <T> runImmediately(block: suspend FcitxAPI.() -> T): T = error("No native runtime in this fixture")
+            override fun <T> runImmediately(block: org.fcitx.fcitx5.android.core.FcitxImmediateState.() -> T): T = error("No native runtime in this fixture")
             override suspend fun <T> runOnReady(block: suspend FcitxAPI.() -> T): T = error("No native runtime in this fixture")
             override fun runIfReady(block: suspend FcitxAPI.() -> Unit) = Unit
         }
