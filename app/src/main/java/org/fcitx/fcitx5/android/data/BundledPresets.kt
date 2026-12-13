@@ -64,7 +64,9 @@ object BundledPresets {
         // 首项即新装设备默认布局：小鹤音形。
         "TextKeyboardLayout.小鹤音形.json",
         "TextKeyboardLayout.小鹤双拼.json",
-        "TextKeyboardLayout.小鹤万象Pro.json"
+        "TextKeyboardLayout.小鹤万象Pro.json",
+        // 老板的万象布局（数字行 + 符/数切换 + 清空键），2026-12-13 内置。
+        "TextKeyboardLayout.万象布局.json"
     )
 
     /**

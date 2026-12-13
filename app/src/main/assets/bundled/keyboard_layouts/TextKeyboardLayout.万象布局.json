@@ -1,0 +1,65 @@
+{
+  "default": {
+    "__meta__": {
+      "keyboard_height_percent": 35,
+      "keyboard_height_percent_landscape": 35
+    },
+    "default": [
+      [
+        {"type":"MacroKey","label":"1","weight":0.1,"rowHeightPercent":16.0,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"1"}]}]}},
+        {"type":"MacroKey","label":"2","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"2"}]}]}},
+        {"type":"MacroKey","label":"3","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"3"}]}]}},
+        {"type":"MacroKey","label":"4","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"4"}]}]}},
+        {"type":"MacroKey","label":"5","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"5"}]}]}},
+        {"type":"MacroKey","label":"6","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"6"}]}]}},
+        {"type":"MacroKey","label":"7","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"7"}]}]}},
+        {"type":"MacroKey","label":"8","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"8"}]}]}},
+        {"type":"MacroKey","label":"9","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"9"}]}]}},
+        {"type":"MacroKey","label":"0","weight":0.1,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"0"}]}]}}
+      ],
+      [
+        {"type":"AlphabetKey","main":"Q","alt":"%"},
+        {"type":"AlphabetKey","main":"W","alt":"+"},
+        {"type":"AlphabetKey","main":"E","alt":"*"},
+        {"type":"AlphabetKey","main":"R","alt":"&"},
+        {"type":"AlphabetKey","main":"T","alt":"±"},
+        {"type":"AlphabetKey","main":"Y","alt":"×"},
+        {"type":"AlphabetKey","main":"U","alt":"\\"},
+        {"type":"AlphabetKey","main":"I","alt":"¥"},
+        {"type":"AlphabetKey","main":"O","alt":"°"},
+        {"type":"AlphabetKey","main":"P","alt":"$"}
+      ],
+      [
+        {"type":"AlphabetKey","main":"A","alt":"~"},
+        {"type":"AlphabetKey","main":"S","alt":"/"},
+        {"type":"AlphabetKey","main":"D","alt":"："},
+        {"type":"AlphabetKey","main":"F","alt":";"},
+        {"type":"AlphabetKey","main":"G","alt":"（"},
+        {"type":"AlphabetKey","main":"H","alt":"）"},
+        {"type":"AlphabetKey","main":"J","alt":"@"},
+        {"type":"AlphabetKey","main":"K","alt":"“"},
+        {"type":"AlphabetKey","main":"L","alt":"’"}
+      ],
+      [
+        {"type":"CapsKey","composeOverride":{"displayText":"Tab","tap":{"macro":[{"type":"tap","keys":[{"fcitx":"Tab"}]}]},"label":"Tab","type":"MacroKey","independentColor":false}},
+        {"type":"AlphabetKey","main":"Z","alt":"-"},
+        {"type":"AlphabetKey","main":"X","alt":"_"},
+        {"type":"AlphabetKey","main":"C","alt":"#"},
+        {"type":"AlphabetKey","main":"V","alt":"?"},
+        {"type":"AlphabetKey","main":"B","alt":"!"},
+        {"type":"AlphabetKey","main":"N","alt":"="},
+        {"type":"AlphabetKey","main":"M","alt":"…"},
+        {"type":"BackspaceKey","swipeUp":{"macro":[{"type":"tap","keys":[{"fcitx":"Escape"}]}]}}
+      ],
+      [
+        {"type":"LayoutSwitchKey","label":"符","subLabel":"Symbol","composeOverride":{"displayText":"`","tap":{"macro":[{"type":"tap","keys":[{"fcitx":"grave"}]}]},"label":"`","type":"MacroKey","longPressLabel":"`","independentColor":false},"textColorMonet":"theme:accentKeyTextColor","backgroundColorMonet":"theme:accentKeyBackgroundColor"},
+        {"type":"LayoutSwitchKey","label":"数","subLabel":"Number","weight":0.1,"backgroundColorMonet":"theme:keyBackgroundColor"},
+        {"type":"MacroKey","label":",","swipeUpLabel":"。","weight":0.08,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"comma"}]}]},"swipeUp":{"macro":[{"type":"tap","keys":[{"fcitx":"period"}]}]}},
+        {"type":"SpaceKey"},
+        {"type":"MacroKey","label":"/","weight":0.08,"tap":{"macro":[{"type":"tap","keys":[{"fcitx":"slash"}]}]}},
+        {"type":"LanguageKey","weight":0.1,"composeOverride":{"displayText":"清","tap":{"macro":[{"type":"tap","keys":[{"fcitx":"Escape"}]}]},"label":"清","type":"MacroKey","longPressLabel":"×","independentColor":false}},
+        {"type":"ReturnKey"}
+      ]
+    ]
+  }
+}
